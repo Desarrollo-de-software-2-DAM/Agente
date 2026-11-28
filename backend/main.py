@@ -5,9 +5,13 @@ Soporta Agente Local sin tokens (Ollama) y búsqueda híbrida con FAISS.
 
 import os
 import logging
+import hashlib
+import hmac
+import secrets
+import threading
 from pathlib import Path
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Depends
+from fastapi import FastAPI, HTTPException, Depends, File, Header, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from typing import List, Literal, Optional
@@ -31,14 +35,14 @@ else:
 
 from config import (
     DOCUMENTS_DIR, LLM_PROVIDER, OLLAMA_MODEL, OLLAMA_BASE_URL,
-    STORE_NAME, APP_TITLE
+    STORE_NAME, APP_TITLE, PLATFORM_ADMIN_KEY, TENANT_DATA_DIR, CORS_ORIGINS
 )
 from vectorstore.faiss_store import VectorStoreManager
 from agents.rag_agent import RAGAgent
 
 # IMPORTAR COMPONENTES DE LA BASE DE DATOS
 from db import (
-    Base, engine, get_db, User, Message, 
+    Base, engine, get_db, User, Message, TenantStore,
     hash_password, verify_password, seed_corporate_users
 )
 
@@ -51,16 +55,16 @@ except Exception as e:
 
 # Crear aplicación FastAPI
 app = FastAPI(
-    title="Amershop Backend API",
-    description="API REST corporativa para Amershop con Agente RAG local",
-    version="2.0.0"
+    title="Tienda IA API",
+    description="API multi-tienda para agentes RAG aislados por catálogo y documentos.",
+    version="3.0.0"
 )
 
 # Permitir CORS para cualquier cliente frontend
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=CORS_ORIGINS or ["*"],
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -87,6 +91,35 @@ class QueryRequest(BaseModel):
     prompt: str
     chat_history: List[ChatHistoryMessage] = Field(default_factory=list)
     username: Optional[str] = None  # Permite asociar el chat a un usuario logueado
+
+
+class TenantStoreCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    slug: str = Field(min_length=2, max_length=50, pattern=r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])$")
+    description: str = Field(default="", max_length=500)
+    currency: str = Field(default="COP", pattern=r"^[A-Z]{3}$")
+    brand_color: str = Field(default="#1B4332", pattern=r"^#[0-9A-Fa-f]{6}$")
+    welcome_message: str = Field(default="¿En qué puedo ayudarte?", max_length=300)
+
+
+# Los índices de cada tienda se almacenan separados para impedir cruces de catálogo.
+_tenant_managers: dict[str, VectorStoreManager] = {}
+_tenant_agents: dict[str, RAGAgent] = {}
+_tenant_cache_lock = threading.Lock()
+_SUPPORTED_UPLOADS = {".pdf", ".docx", ".xlsx", ".pptx", ".md", ".csv", ".json", ".html", ".htm"}
+_MAX_UPLOAD_BYTES = 15 * 1024 * 1024
+_DEMO_STORE = {
+    "slug": "casa-nomada",
+    "name": "Casa Nómada",
+    "description": "Objetos para hacer hogar en cualquier lugar.",
+    "brand_color": "#B84A32",
+    "welcome_message": "Hola, soy Numa. ¿Qué rincón de tu casa quieres transformar?",
+    "products": [
+        {"name": "Lámpara Ocaso", "category": "Iluminación", "price": "$189.000 COP", "detail": "Lino natural y madera de roble."},
+        {"name": "Jarrón Bruma", "category": "Cerámica", "price": "$96.000 COP", "detail": "Pieza artesanal esmaltada a mano."},
+        {"name": "Manta Horizonte", "category": "Textiles", "price": "$145.000 COP", "detail": "Algodón tejido para noches frescas."},
+    ],
+}
 
 
 @app.on_event("startup")
@@ -167,6 +200,237 @@ def system_status(db: Session = Depends(get_db)):
         "documents_indexed": doc_count,
         "indexed_sources": sources,
     }
+
+
+def _api_key_hash(api_key: str) -> str:
+    return hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+
+
+def require_platform_admin(x_platform_key: Optional[str] = Header(default=None)):
+    """La clave maestra se mantiene en el backend y nunca se devuelve por API."""
+    if not PLATFORM_ADMIN_KEY:
+        raise HTTPException(status_code=503, detail="La administración de tiendas no está configurada.")
+    if not x_platform_key or not hmac.compare_digest(x_platform_key, PLATFORM_ADMIN_KEY):
+        raise HTTPException(status_code=403, detail="Clave de administración inválida.")
+
+
+def _public_store(store: TenantStore) -> dict:
+    return {
+        "slug": store.slug,
+        "name": store.name,
+        "description": store.description,
+        "currency": store.currency,
+        "brand_color": store.brand_color,
+        "welcome_message": store.welcome_message,
+        "active": store.is_active,
+    }
+
+
+def _get_tenant_store(store_slug: str, api_key: Optional[str], db: Session) -> TenantStore:
+    store = db.query(TenantStore).filter(
+        TenantStore.slug == store_slug,
+        TenantStore.is_active.is_(True),
+    ).first()
+    if not store:
+        raise HTTPException(status_code=404, detail="No existe una tienda activa con ese identificador.")
+    if not api_key or not hmac.compare_digest(_api_key_hash(api_key), store.api_key_hash):
+        raise HTTPException(status_code=401, detail="Se requiere la clave privada de esta tienda.")
+    return store
+
+
+def _store_document_dir(store_slug: str) -> Path:
+    return Path(TENANT_DATA_DIR).resolve() / "stores" / store_slug / "documents"
+
+
+def _store_index_dir(store_slug: str) -> Path:
+    return Path(TENANT_DATA_DIR).resolve() / "stores" / store_slug / "index"
+
+
+def _tenant_agent(store: TenantStore) -> RAGAgent:
+    with _tenant_cache_lock:
+        if store.slug not in _tenant_agents:
+            documents_dir = _store_document_dir(store.slug)
+            documents_dir.mkdir(parents=True, exist_ok=True)
+            manager = VectorStoreManager(
+                persist_directory=str(_store_index_dir(store.slug)),
+                collection_name=f"{store.slug}_docs",
+            )
+            if not manager.has_current_sources(str(documents_dir)):
+                manager.reindex_from_directory(str(documents_dir))
+            _tenant_managers[store.slug] = manager
+            _tenant_agents[store.slug] = RAGAgent(
+                vector_store_manager=manager,
+                store_name=store.name,
+                currency=store.currency,
+            )
+        return _tenant_agents[store.slug]
+
+
+def _demo_agent() -> RAGAgent:
+    demo_docs = Path(__file__).resolve().parent / "demo_store" / "documents"
+    with _tenant_cache_lock:
+        if "__demo__" not in _tenant_agents:
+            demo_index = Path(TENANT_DATA_DIR).resolve() / "demo-index"
+            manager = VectorStoreManager(
+                persist_directory=str(demo_index),
+                collection_name="casa_nomada_docs",
+            )
+            if not manager.has_current_sources(str(demo_docs)):
+                manager.reindex_from_directory(str(demo_docs))
+            _tenant_managers["__demo__"] = manager
+            _tenant_agents["__demo__"] = RAGAgent(
+                vector_store_manager=manager,
+                store_name=_DEMO_STORE["name"],
+            )
+        return _tenant_agents["__demo__"]
+
+
+@app.post("/v1/stores", status_code=201, tags=["Tiendas"])
+def create_tenant_store(
+    payload: TenantStoreCreate,
+    _admin=Depends(require_platform_admin),
+    db: Session = Depends(get_db),
+):
+    """Registra una tienda y entrega una clave privada una sola vez."""
+    if db.query(TenantStore).filter(TenantStore.slug == payload.slug).first():
+        raise HTTPException(status_code=409, detail="Ese identificador de tienda ya está ocupado.")
+    api_key = f"shop_{secrets.token_urlsafe(32)}"
+    store = TenantStore(
+        slug=payload.slug,
+        name=payload.name.strip(),
+        description=payload.description.strip(),
+        currency=payload.currency,
+        brand_color=payload.brand_color.upper(),
+        welcome_message=payload.welcome_message.strip(),
+        api_key_hash=_api_key_hash(api_key),
+    )
+    db.add(store)
+    db.commit()
+    db.refresh(store)
+    _store_document_dir(store.slug).mkdir(parents=True, exist_ok=True)
+    return {"store": _public_store(store), "api_key": api_key, "key_notice": "Guárdala ahora: no se vuelve a mostrar."}
+
+
+@app.get("/v1/stores", tags=["Tiendas"])
+def list_tenant_stores(
+    _admin=Depends(require_platform_admin),
+    db: Session = Depends(get_db),
+):
+    """Lista tiendas sin exponer hashes ni claves privadas."""
+    stores = db.query(TenantStore).order_by(TenantStore.created_at.asc()).all()
+    return {"stores": [_public_store(store) for store in stores]}
+
+
+@app.post("/v1/stores/{store_slug}/rotate-key", tags=["Tiendas"])
+def rotate_tenant_key(
+    store_slug: str,
+    _admin=Depends(require_platform_admin),
+    db: Session = Depends(get_db),
+):
+    """Revoca la clave previa y entrega una nueva una sola vez."""
+    store = db.query(TenantStore).filter(TenantStore.slug == store_slug).first()
+    if not store:
+        raise HTTPException(status_code=404, detail="No existe una tienda con ese identificador.")
+    api_key = f"shop_{secrets.token_urlsafe(32)}"
+    store.api_key_hash = _api_key_hash(api_key)
+    db.commit()
+    return {"store": _public_store(store), "api_key": api_key, "key_notice": "Guárdala ahora: no se vuelve a mostrar."}
+
+
+@app.delete("/v1/stores/{store_slug}", tags=["Tiendas"])
+def deactivate_tenant_store(
+    store_slug: str,
+    _admin=Depends(require_platform_admin),
+    db: Session = Depends(get_db),
+):
+    """Desactiva una tienda sin borrar sus documentos ni historial del disco."""
+    store = db.query(TenantStore).filter(TenantStore.slug == store_slug).first()
+    if not store:
+        raise HTTPException(status_code=404, detail="No existe una tienda con ese identificador.")
+    store.is_active = False
+    db.commit()
+    return {"store": store.slug, "active": False}
+
+
+@app.get("/v1/stores/{store_slug}", tags=["Tiendas"])
+def get_tenant_store(store_slug: str, db: Session = Depends(get_db)):
+    """Devuelve solo los datos públicos de una tienda, nunca su clave privada."""
+    store = db.query(TenantStore).filter(
+        TenantStore.slug == store_slug,
+        TenantStore.is_active.is_(True),
+    ).first()
+    if not store:
+        raise HTTPException(status_code=404, detail="No existe una tienda activa con ese identificador.")
+    return _public_store(store)
+
+
+@app.post("/v1/stores/{store_slug}/documents", tags=["Tiendas"])
+def upload_tenant_document(
+    store_slug: str,
+    file: UploadFile = File(...),
+    x_store_api_key: Optional[str] = Header(default=None, alias="X-Store-API-Key"),
+    db: Session = Depends(get_db),
+):
+    """Carga una fuente privada y reconstruye solo el índice de esa tienda."""
+    store = _get_tenant_store(store_slug, x_store_api_key, db)
+    filename = Path((file.filename or "").replace("\\", "/")).name
+    suffix = Path(filename).suffix.lower()
+    if not filename or suffix not in _SUPPORTED_UPLOADS:
+        raise HTTPException(status_code=415, detail="Formato no admitido para la base documental.")
+    content = file.file.read(_MAX_UPLOAD_BYTES + 1)
+    if not content or len(content) > _MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="El archivo debe tener contenido y pesar máximo 15 MB.")
+
+    documents_dir = _store_document_dir(store.slug)
+    documents_dir.mkdir(parents=True, exist_ok=True)
+    safe_path = documents_dir / f"{secrets.token_hex(5)}_{filename}"
+    safe_path.write_bytes(content)
+    manager = _tenant_managers.get(store.slug)
+    if manager is None:
+        _tenant_agent(store)
+        manager = _tenant_managers[store.slug]
+    indexed_chunks = manager.reindex_from_directory(str(documents_dir))
+    if not indexed_chunks:
+        safe_path.unlink(missing_ok=True)
+        manager.reindex_from_directory(str(documents_dir))
+        raise HTTPException(status_code=422, detail="No se pudo extraer texto indexable del archivo.")
+    return {"store": store.slug, "file": filename, "indexed_chunks": indexed_chunks}
+
+
+@app.post("/v1/stores/{store_slug}/chat", tags=["Agente"])
+def tenant_chat_endpoint(
+    store_slug: str,
+    request: QueryRequest,
+    x_store_api_key: Optional[str] = Header(default=None, alias="X-Store-API-Key"),
+    db: Session = Depends(get_db),
+):
+    """Consulta el agente de una tienda, aislado del catálogo de las demás."""
+    if not request.prompt.strip():
+        raise HTTPException(status_code=422, detail="La consulta no puede estar vacía.")
+    store = _get_tenant_store(store_slug, x_store_api_key, db)
+    result = _tenant_agent(store).query(
+        question=request.prompt,
+        chat_history=[(message.role, message.content) for message in request.chat_history],
+    )
+    return {"store": store.slug, "answer": result.get("answer", "Sin respuesta."), "sources": result.get("sources", [])}
+
+
+@app.get("/v1/demo/store", tags=["Demostración"])
+def get_demo_store():
+    """Ficha pública de la tienda de muestra para la landing interactiva."""
+    return _DEMO_STORE
+
+
+@app.post("/v1/demo/chat", tags=["Demostración"])
+def demo_chat_endpoint(request: QueryRequest):
+    """Agente público con contenido de muestra, aislado del contenido de clientes."""
+    if not request.prompt.strip():
+        raise HTTPException(status_code=422, detail="La consulta no puede estar vacía.")
+    result = _demo_agent().query(
+        question=request.prompt,
+        chat_history=[(message.role, message.content) for message in request.chat_history],
+    )
+    return {"store": _DEMO_STORE["slug"], "answer": result.get("answer", "Sin respuesta."), "sources": result.get("sources", [])}
 
 
 # --- Endpoints de Autenticación e Historial ---
