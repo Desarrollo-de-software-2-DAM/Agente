@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import bcrypt
-from sqlalchemy import create_engine, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, create_engine, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker, Session
 
 from config import AUTH_USERS
@@ -53,6 +53,25 @@ class Message(Base):
     )
 
     user: Mapped["User"] = relationship(back_populates="messages")
+
+
+class TenantStore(Base):
+    """Tienda conectada a la API; solo se guarda el hash de su clave privada."""
+
+    __tablename__ = "tenant_stores"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    slug: Mapped[str] = mapped_column(String(50), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    description: Mapped[str] = mapped_column(Text, default="")
+    currency: Mapped[str] = mapped_column(String(3), default="COP")
+    brand_color: Mapped[str] = mapped_column(String(7), default="#1B4332")
+    welcome_message: Mapped[str] = mapped_column(Text, default="¿En qué puedo ayudarte?")
+    api_key_hash: Mapped[str] = mapped_column(String(64))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
 
 
 # Configuración del motor según SQLite o PostgreSQL

@@ -64,8 +64,12 @@ services:
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://ollama:11434}
       - OLLAMA_MODEL=${OLLAMA_MODEL:-llama3.2}
       - HF_TOKEN=${HF_TOKEN:-}
+      - PLATFORM_ADMIN_KEY=${PLATFORM_ADMIN_KEY:-}
+      - TENANT_DATA_DIR=/app/tenant_data
+      - CORS_ORIGINS=${CORS_ORIGINS:-*}
     volumes:
       - faiss_data:/app/faiss_db
+      - tenant_data:/app/tenant_data
     extra_hosts:
       - "host.docker.internal:host-gateway"
     healthcheck:
@@ -110,4 +114,5 @@ networks:
 volumes:
   pgdata:
   faiss_data: {}
+  tenant_data: {}
   ollama_data: {}
