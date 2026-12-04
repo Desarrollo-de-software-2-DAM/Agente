@@ -6,7 +6,7 @@ from langchain_core.output_parsers import StrOutputParser
 from langchain_core.documents import Document
 from config import (
     LLM_PROVIDER, OLLAMA_BASE_URL, OLLAMA_MODEL, OLLAMA_TEMPERATURE,
-    LLM_MODEL_AGENT, GOOGLE_API_KEY, SEARCH_K, STORE_NAME, SYSTEM_PROMPT
+    LLM_MODEL_AGENT, GOOGLE_API_KEY, SEARCH_K, STORE_NAME, build_system_prompt
 )
 from utils.text_normalize import normalize
 
@@ -79,11 +79,13 @@ class RAGAgent:
     así como búsqueda híbrida (vectorial FAISS + palabras clave con sinónimos).
     """
 
-    def __init__(self, vector_store_manager, llm=None):
+    def __init__(self, vector_store_manager, llm=None, store_name: Optional[str] = None, currency: str = "COP"):
         self.vector_store_manager = vector_store_manager
         self.llm = llm if llm is not None else create_llm_instance()
+        self.store_name = store_name or STORE_NAME
+        self.currency = currency
 
-        system_message_content = f"""{SYSTEM_PROMPT}
+        system_message_content = f"""{build_system_prompt(self.store_name, self.currency)}
 
 Contexto de los documentos oficiales:
 {{context}}"""
@@ -118,7 +120,7 @@ Contexto de los documentos oficiales:
 
             if not relevant_docs:
                 answer = (
-                    f"¡Hola! Soy el asistente virtual de {STORE_NAME}. "
+                    f"¡Hola! Soy el asistente virtual de {self.store_name}. "
                     "¿En qué puedo ayudarte?"
                     if _is_greeting(question)
                     else NO_DOCUMENTS_ANSWER
