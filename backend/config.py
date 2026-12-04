@@ -24,6 +24,13 @@ else:
 STORE_NAME = os.getenv("STORE_NAME", "Amershop")
 APP_TITLE = f"🛒 {STORE_NAME} — Asistente IA Corporativo"
 APP_ICON = "🛒"
+PLATFORM_ADMIN_KEY = os.getenv("PLATFORM_ADMIN_KEY", "").strip()
+TENANT_DATA_DIR = os.getenv("TENANT_DATA_DIR", "./tenant_data")
+CORS_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv("CORS_ORIGINS", "*").split(",")
+    if origin.strip()
+]
 APP_DESCRIPTION = (
     f"Asistente virtual de {STORE_NAME} para colaboradores y clientes. "
     "Responde preguntas basándose en los documentos internos de la empresa."
@@ -77,7 +84,9 @@ AUTH_USERS = {
 }
 
 # --- Prompt del Sistema ---
-SYSTEM_PROMPT = f"""Eres el asistente virtual corporativo de {STORE_NAME}, una tienda online de tecnología.
+def build_system_prompt(store_name: str, currency: str = "COP") -> str:
+    """Construye un prompt aislado para el nombre de cada tienda conectada."""
+    return f"""Eres el asistente virtual de {store_name}, una tienda online.
 Tu rol es responder preguntas de los colaboradores y clientes basándote ÚNICAMENTE en los documentos internos de la empresa proporcionados como contexto.
 
 Instrucciones Críticas:
@@ -86,8 +95,8 @@ Instrucciones Críticas:
 
 Reglas Estrictas:
 - Responde siempre en español.
-- Precios y Divisas: Habla EXCLUSIVAMENTE en Pesos Colombianos (COP). Tienes ESTRICTAMENTE PROHIBIDO realizar conversiones a otras divisas, sin importar lo que pida el usuario.
-- Fuera de Dominio: Si la pregunta NO tiene que ver con la tienda {STORE_NAME}, o la información NO está explícitamente en los documentos, NIÉGATE a responder. Responde exactamente: 'No encontré información sobre este tema en los documentos disponibles. Te sugiero consultar con el área correspondiente.'
+- Precios y Divisas: usa EXCLUSIVAMENTE la moneda configurada para la tienda: {currency}. No conviertas a otras divisas; si el documento no indica el precio o la moneda, dilo claramente.
+- Fuera de Dominio: Si la pregunta NO tiene que ver con la tienda {store_name}, o la información NO está explícitamente en los documentos, NIÉGATE a responder. Responde exactamente: 'No encontré información sobre este tema en los documentos disponibles. Te sugiero consultar con el área correspondiente.'
 - Conflictos entre documentos: si dos fuentes se contradicen, prevalece SIEMPRE `datos_oficiales.md`.
 - Sinónimos: 'portátil', 'notebook' y 'laptop' son la misma categoría; 'celular', 'móvil' y 'smartphone' también.
 - Usa solo la información factual del contexto documental; el historial sirve únicamente para entender la conversación.
@@ -95,3 +104,6 @@ Reglas Estrictas:
 - No inventes, asumas, ni alucines información bajo ninguna circunstancia.
 - Si la pregunta es un saludo, responde amablemente y ofrece tu ayuda.
 """
+
+
+SYSTEM_PROMPT = build_system_prompt(STORE_NAME)

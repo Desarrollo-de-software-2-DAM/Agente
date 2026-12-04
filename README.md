@@ -19,7 +19,7 @@
 ---
 
 
-Aplicación web para consultar información de la tienda tecnológica **Amershop** sobre productos, envíos, devoluciones, garantías, medios de pago y políticas internas. El asistente utiliza una arquitectura RAG (*Retrieval-Augmented Generation*): recupera fragmentos de los documentos de la tienda y los utiliza como contexto para generar respuestas.
+Plataforma API multi-tienda con una interfaz de demostración y una instalación de ejemplo para **Amershop**. Cada tienda conectada carga sus propios catálogos y políticas; el agente utiliza una arquitectura RAG (*Retrieval-Augmented Generation*) con índices separados para responder con información de esa tienda.
 
 En la configuración predeterminada, la generación de respuestas se realiza localmente mediante **Ollama**. No requiere una API Key de Gemini ni consume tokens de un servicio de IA externo para generar respuestas. Se necesita conexión a Internet durante la instalación para descargar imágenes, dependencias, el modelo y, cuando corresponda, el modelo de embeddings.
 
@@ -51,7 +51,7 @@ En la configuración predeterminada, la generación de respuestas se realiza loc
 
 ## 1. Descripción y funcionalidades
 
-Amershop ofrece una interfaz web que permite:
+La instalación incluye Amershop y también permite registrar otras tiendas mediante la API. Sus funcionalidades son:
 
 - Consultar información de productos y del catálogo.
 - Consultar políticas de envíos, devoluciones, garantías, pagos y atención.
@@ -60,6 +60,9 @@ Amershop ofrece una interfaz web que permite:
 - Acceder como invitado; las conversaciones de invitado no se asocian a un usuario persistente.
 - Recuperar el historial de conversaciones de usuarios registrados.
 - Consultar el estado de los servicios desde la landing page.
+- Crear tiendas con moneda, identidad visual y clave privada para API.
+- Ingerir catálogos y políticas por tienda sin mezclar sus fuentes con otros comercios.
+- Probar una tienda ficticia de decoración y su agente RAG desde la landing.
 
 El sistema incluye normalización de consultas y búsqueda híbrida: recuperación vectorial con FAISS y búsqueda léxica basada en términos normalizados y sinónimos. La respuesta del agente utiliza los documentos recuperados como contexto; la calidad y precisión dependen de la vigencia y consistencia de esos documentos.
 
@@ -338,10 +341,9 @@ docker compose exec backend sh
 ## 8. Uso de la aplicación
 
 1. Abrir <http://localhost:8501>.
-2. Desde la landing page, elegir ingresar, registrarse o continuar como invitado.
-3. Enviar preguntas relacionadas con los productos y políticas de Amershop.
-4. Los usuarios autenticados pueden consultar su historial; el modo invitado no lo persiste asociado a una cuenta.
-5. Consultar el estado del backend y del modelo desde la sección de indicadores de la landing page.
+2. Elegir **Casa Nómada · Demo** para ver una tienda de decoración y probar su agente con el catálogo y las políticas de muestra.
+3. Elegir **Conectar una tienda** para ver las llamadas de incorporación, carga de documentos y chat.
+4. El chat histórico de Amershop permanece disponible desde su página de acceso; los usuarios registrados pueden recuperar conversaciones.
 
 Preguntas de prueba que se pueden utilizar (la respuesta concreta depende del contenido vigente de `backend/documents/`):
 
@@ -362,7 +364,12 @@ Los endpoints observados en `backend/main.py` son:
 | `POST` | `/register` | Registro de usuario (`username`, `email`, `password`) |
 | `POST` | `/login` | Validación de credenciales (`username`, `password`) |
 | `GET` | `/history/{username}` | Consulta de historial de un usuario |
-| `POST` | `/chat` | Consulta al agente (`prompt`, `chat_history` y `username` opcional) |
+| `POST` | `/chat` | Consulta al agente heredado de Amershop (`prompt`, `chat_history` y `username` opcional) |
+| `POST` | `/v1/stores` | Crea una tienda (requiere `X-Platform-Key`) |
+| `GET` | `/v1/stores/{slug}` | Consulta el perfil público de una tienda |
+| `POST` | `/v1/stores/{slug}/documents` | Carga catálogo o políticas (`X-Store-API-Key`) |
+| `POST` | `/v1/stores/{slug}/chat` | Consulta el agente aislado de la tienda (`X-Store-API-Key`) |
+| `GET` / `POST` | `/v1/demo/store`, `/v1/demo/chat` | Perfil y chat de la tienda de muestra |
 | `GET` | `/docs` | Documentación Swagger UI generada por FastAPI |
 
 Ejemplo de consulta:
@@ -374,6 +381,8 @@ curl -X POST http://localhost:8000/chat \
 ```
 
 La definición interactiva se encuentra en <http://localhost:8000/docs>.
+
+El flujo de conexión, ejemplo de integración y gestión de claves está en [docs/API_TIENDAS.md](docs/API_TIENDAS.md). Las claves privadas se deben usar desde el backend de la tienda y no desde código JavaScript público.
 
 > **Alcance de seguridad:** el backend verifica credenciales y almacena contraseñas mediante bcrypt, pero la implementación revisada no utiliza tokens de sesión/JWT para proteger los endpoints de historial y chat. No debe presentarse como un sistema de autenticación de producción sin una revisión y un refuerzo adicional de autorización.
 
