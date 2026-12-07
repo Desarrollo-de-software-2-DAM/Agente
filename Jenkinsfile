@@ -1,0 +1,76 @@
+pipeline {
+    agent any
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+    }
+
+    triggers {
+        pollSCM('H/5 * * * *')
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('Build') {
+            steps {
+                sh 'touch .env'
+                sh 'docker compose config --quiet'
+                sh 'docker run --rm -v "$WORKSPACE:/workspace" -w /workspace python:3.12-slim python -m compileall -q backend frontend'
+            }
+        }
+
+        stage('Test') {
+            steps {
+                sh 'docker compose run --rm --build --no-deps backend pytest -q'
+            }
+        }
+
+        stage('Docker Build') {
+            steps {
+                sh 'docker compose build backend frontend'
+            }
+        }
+
+        stage('Delivery') {
+            when {
+                branch 'develop'
+            }
+            steps {
+                script {
+                    def deployBranch = (env.DEPLOY_BRANCH ?: 'develop').trim()
+                    def deployPath = (env.DEPLOY_PATH ?: '/opt/amershop-agente').trim()
+                    if (!(deployBranch ==~ /[A-Za-z0-9._\/-]+/)) {
+                        error('DEPLOY_BRANCH contiene caracteres no admitidos.')
+                    }
+                    if (!(deployPath ==~ /\/[A-Za-z0-9._\/-]+/)) {
+                        error('DEPLOY_PATH debe ser una ruta absoluta simple.')
+                    }
+                    withCredentials([file(credentialsId: 'vps-known-hosts', variable: 'SSH_KNOWN_HOSTS')]) {
+                        sshagent(credentials: ['vps-deploy-key']) {
+                            withEnv(["DEPLOY_BRANCH_SAFE=${deployBranch}", "DEPLOY_PATH_SAFE=${deployPath}"]) {
+                                sh '''
+                                    install -d -m 700 "$HOME/.ssh"
+                                    install -m 600 "$SSH_KNOWN_HOSTS" "$HOME/.ssh/known_hosts"
+                                    ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" \
+                                      "cd '$DEPLOY_PATH_SAFE' && git fetch origin '$DEPLOY_BRANCH_SAFE' && git checkout -B '$DEPLOY_BRANCH_SAFE' 'origin/$DEPLOY_BRANCH_SAFE' && docker compose up -d --build"
+                                '''
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            sh 'rm -f .env'
+        }
+    }
+}
