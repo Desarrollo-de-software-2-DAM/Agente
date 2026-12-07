@@ -341,10 +341,9 @@ docker compose exec backend sh
 ## 8. Uso de la aplicación
 
 1. Abrir <http://localhost:8501>.
-2. Desde la landing page, elegir ingresar, registrarse o continuar como invitado.
-3. Enviar preguntas relacionadas con los productos y políticas de Amershop.
-4. Los usuarios autenticados pueden consultar su historial; el modo invitado no lo persiste asociado a una cuenta.
-5. Consultar el estado del backend y del modelo desde la sección de indicadores de la landing page.
+2. Elegir **Casa Nómada · Demo** para ver una tienda de decoración y probar su agente con el catálogo y las políticas de muestra.
+3. Elegir **Conectar una tienda** para ver las llamadas de incorporación, carga de documentos y chat.
+4. El chat histórico de Amershop permanece disponible desde su página de acceso; los usuarios registrados pueden recuperar conversaciones.
 
 Preguntas de prueba que se pueden utilizar (la respuesta concreta depende del contenido vigente de `backend/documents/`):
 
