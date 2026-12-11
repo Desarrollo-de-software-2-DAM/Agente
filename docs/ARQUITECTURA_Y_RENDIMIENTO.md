@@ -212,6 +212,8 @@ La suite completa del backend se ejecutó en el entorno Python local: `45 passed
 - [README: instalación, API, pruebas y solución de problemas](../README.md)
 - [API multi-tienda y claves](API_TIENDAS.md)
 - [Despliegue en VPS con Docker y Jenkins](DEPLOY_VPS.md)
+- [Guía ilustrada completa en Word (DOCX)](GUIA_ILUSTRADA_IMPLEMENTACION_VPS_JENKINS.docx)
+- [Guía ilustrada compatible con Word (DOC/RTF)](GUIA_ILUSTRADA_IMPLEMENTACION_VPS_JENKINS.doc)
 - [Flujo para contribuir y abrir PR](CONTRIBUTION.md)
 - [Decisiones sobre contradicciones documentales](CONTRADICCIONES.md)
 - [Checklist de entregas](ENTREGA_CICD_CHECKLIST.md)
