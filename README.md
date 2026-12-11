@@ -25,7 +25,7 @@ En la configuración predeterminada, la generación de respuestas se realiza loc
 
 > Guía técnica del proyecto, arquitectura, flujo de datos y optimización de respuestas: [docs/ARQUITECTURA_Y_RENDIMIENTO.md](docs/ARQUITECTURA_Y_RENDIMIENTO.md).
 
-> Guía ilustrada extensa de la aplicación, VPS, Docker Compose y Jenkins (Word): [DOCX](docs/GUIA_ILUSTRADA_IMPLEMENTACION_VPS_JENKINS.docx) · [DOC compatible con Word](docs/GUIA_ILUSTRADA_IMPLEMENTACION_VPS_JENKINS.doc).
+> Guía ilustrada extensa de la aplicación, VPS, Docker Compose y Jenkins: [PDF](docs/GUIA_ILUSTRADA_IMPLEMENTACION_VPS_JENKINS.pdf) · [DOCX](docs/GUIA_ILUSTRADA_IMPLEMENTACION_VPS_JENKINS.docx) · [DOC compatible con Word](docs/GUIA_ILUSTRADA_IMPLEMENTACION_VPS_JENKINS.doc).
 
 > Proyecto académico de **Desarrollo de Software II**. Esta documentación describe la preparación y ejecución del proyecto con Docker y Docker Compose, correspondiente a la primera entrega. La automatización CI/CD con Jenkins corresponde a la segunda entrega.
 
@@ -168,6 +168,7 @@ Agente/
     ├── CONTRIBUTION.md
     ├── CONTRADICCIONES.md
     ├── DEPLOY_VPS.md
+    ├── GUIA_ILUSTRADA_IMPLEMENTACION_VPS_JENKINS.pdf
     ├── GUIA_ILUSTRADA_IMPLEMENTACION_VPS_JENKINS.docx
     ├── GUIA_ILUSTRADA_IMPLEMENTACION_VPS_JENKINS.doc
     └── evidencias/
@@ -517,6 +518,7 @@ Abrir <http://localhost:8501>. El frontend usa `BACKEND_URL` y, en ejecución lo
 ## 14. Documentación y evidencias
 
 - [Guía de despliegue en VPS](docs/DEPLOY_VPS.md)
+- [Guía ilustrada completa en PDF](docs/GUIA_ILUSTRADA_IMPLEMENTACION_VPS_JENKINS.pdf)
 - [Guía ilustrada completa en Word (DOCX)](docs/GUIA_ILUSTRADA_IMPLEMENTACION_VPS_JENKINS.docx)
 - [Guía ilustrada compatible con Word (DOC/RTF)](docs/GUIA_ILUSTRADA_IMPLEMENTACION_VPS_JENKINS.doc)
 - [Flujo de contribución](docs/CONTRIBUTION.md)
