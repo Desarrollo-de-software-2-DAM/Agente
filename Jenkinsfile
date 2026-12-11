@@ -27,7 +27,7 @@ pipeline {
 
         stage('Test') {
             steps {
-                sh 'docker compose run --rm --build --no-deps backend pytest -q'
+                sh 'docker compose run --rm --build --no-deps -v "$WORKSPACE/test:/app/test:ro" backend pytest -q test tests'
             }
         }
 
@@ -45,20 +45,34 @@ pipeline {
                 script {
                     def deployBranch = (env.DEPLOY_BRANCH ?: 'develop').trim()
                     def deployPath = (env.DEPLOY_PATH ?: '/opt/amershop-agente').trim()
+                    def deployUser = (env.DEPLOY_USER ?: '').trim()
+                    def deployHost = (env.DEPLOY_HOST ?: '').trim()
                     if (!(deployBranch ==~ /[A-Za-z0-9._\/-]+/)) {
                         error('DEPLOY_BRANCH contiene caracteres no admitidos.')
                     }
                     if (!(deployPath ==~ /\/[A-Za-z0-9._\/-]+/)) {
                         error('DEPLOY_PATH debe ser una ruta absoluta simple.')
                     }
+                    if (!deployUser || !deployHost) {
+                        error('Debes configurar DEPLOY_USER y DEPLOY_HOST en Jenkins.')
+                    }
                     withCredentials([file(credentialsId: 'vps-known-hosts', variable: 'SSH_KNOWN_HOSTS')]) {
                         sshagent(credentials: ['vps-deploy-key']) {
-                            withEnv(["DEPLOY_BRANCH_SAFE=${deployBranch}", "DEPLOY_PATH_SAFE=${deployPath}"]) {
+                            withEnv([
+                                "DEPLOY_BRANCH_SAFE=${deployBranch}",
+                                "DEPLOY_PATH_SAFE=${deployPath}",
+                                "DEPLOY_USER_SAFE=${deployUser}",
+                                "DEPLOY_HOST_SAFE=${deployHost}",
+                            ]) {
                                 sh '''
                                     install -d -m 700 "$HOME/.ssh"
                                     install -m 600 "$SSH_KNOWN_HOSTS" "$HOME/.ssh/known_hosts"
-                                    ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$DEPLOY_USER@$DEPLOY_HOST" \
-                                      "cd '$DEPLOY_PATH_SAFE' && git fetch origin '$DEPLOY_BRANCH_SAFE' && git checkout -B '$DEPLOY_BRANCH_SAFE' 'origin/$DEPLOY_BRANCH_SAFE' && docker compose up -d --build"
+                                    ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$DEPLOY_USER_SAFE@$DEPLOY_HOST_SAFE" \
+                                      "cd '$DEPLOY_PATH_SAFE' && \
+                                       git fetch origin '$DEPLOY_BRANCH_SAFE' && \
+                                       git checkout -B '$DEPLOY_BRANCH_SAFE' 'origin/$DEPLOY_BRANCH_SAFE' && \
+                                       docker compose up -d --build && \
+                                       docker compose ps --status running"
                                 '''
                             }
                         }
