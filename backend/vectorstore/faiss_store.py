@@ -18,6 +18,7 @@ from config import (
     CHUNK_OVERLAP,
     CHUNK_SIZE,
     COLLECTION_NAME,
+    EMBEDDING_CACHE_DIR,
     EMBEDDING_MODEL,
     FAISS_PERSIST_DIR,
     SUPPORTED_EXTENSIONS,
@@ -72,7 +73,10 @@ class VectorStoreManager:
         self._source_fingerprint: Optional[str] = None
 
         try:
-            self.embeddings = FastEmbedEmbeddings(model_name=EMBEDDING_MODEL)
+            self.embeddings = FastEmbedEmbeddings(
+                model_name=EMBEDDING_MODEL,
+                cache_dir=EMBEDDING_CACHE_DIR,
+            )
 
             self.text_splitter = RecursiveCharacterTextSplitter(
                 chunk_size=CHUNK_SIZE,

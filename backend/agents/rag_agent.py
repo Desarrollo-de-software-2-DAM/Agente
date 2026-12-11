@@ -1,11 +1,12 @@
 import logging
 import re
-from typing import Dict, Any, Optional, List
+import time
+from typing import Dict, Any, Optional
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_core.output_parsers import StrOutputParser
-from langchain_core.documents import Document
 from config import (
     LLM_PROVIDER, OLLAMA_BASE_URL, OLLAMA_MODEL, OLLAMA_TEMPERATURE,
+    OLLAMA_KEEP_ALIVE, OLLAMA_NUM_PREDICT, MAX_CHAT_HISTORY_MESSAGES,
     LLM_MODEL_AGENT, GOOGLE_API_KEY, SEARCH_K, STORE_NAME, build_system_prompt
 )
 from utils.text_normalize import normalize
@@ -42,6 +43,8 @@ def create_llm_instance():
                 model=OLLAMA_MODEL,
                 base_url=OLLAMA_BASE_URL,
                 temperature=OLLAMA_TEMPERATURE,
+                keep_alive=OLLAMA_KEEP_ALIVE,
+                num_predict=OLLAMA_NUM_PREDICT,
             )
         except (ImportError, Exception) as e:
             logger.warning(f"langchain_ollama falló ({e}). Intentando langchain_community...")
@@ -50,6 +53,8 @@ def create_llm_instance():
                 model=OLLAMA_MODEL,
                 base_url=OLLAMA_BASE_URL,
                 temperature=OLLAMA_TEMPERATURE,
+                keep_alive=OLLAMA_KEEP_ALIVE,
+                num_predict=OLLAMA_NUM_PREDICT,
             )
     elif LLM_PROVIDER == "gemini":
         logger.info(f"Inicializando Agente con Google Gemini (modelo: {LLM_MODEL_AGENT})")
@@ -69,6 +74,8 @@ def create_llm_instance():
             model=OLLAMA_MODEL,
             base_url=OLLAMA_BASE_URL,
             temperature=OLLAMA_TEMPERATURE,
+            keep_alive=OLLAMA_KEEP_ALIVE,
+            num_predict=OLLAMA_NUM_PREDICT,
         )
 
 
@@ -106,12 +113,17 @@ Contexto de los documentos oficiales:
         """
         if chat_history is None:
             chat_history = []
+        max_history_messages = max(0, MAX_CHAT_HISTORY_MESSAGES)
+        chat_history = chat_history[-max_history_messages:] if max_history_messages else []
+        started_at = time.perf_counter()
 
         try:
             # 1. Búsqueda híbrida (vectorial MMR + palabras clave + sinónimos)
             relevant_docs = []
+            retrieval_started_at = time.perf_counter()
             if self.vector_store_manager is not None:
                 relevant_docs = self.vector_store_manager.search(question, k=SEARCH_K)
+            retrieval_seconds = time.perf_counter() - retrieval_started_at
 
             sources = list(dict.fromkeys(
                 doc.metadata.get("source", "desconocido")
@@ -124,6 +136,11 @@ Contexto de los documentos oficiales:
                     "¿En qué puedo ayudarte?"
                     if _is_greeting(question)
                     else NO_DOCUMENTS_ANSWER
+                )
+                logger.info(
+                    "RAG completado sin documentos: recuperacion=%.2fs total=%.2fs",
+                    retrieval_seconds,
+                    time.perf_counter() - started_at,
                 )
                 return {
                     "answer": answer,
@@ -138,11 +155,21 @@ Contexto de los documentos oficiales:
             ])
 
             # 2. Generación con el LLM (Ollama local o Gemini)
+            generation_started_at = time.perf_counter()
             answer = self.chain.invoke({
                 "context": context_text,
                 "question": question,
                 "chat_history": chat_history
             })
+            logger.info(
+                "RAG completado: recuperacion=%.2fs generacion=%.2fs total=%.2fs docs=%d entrada=%d chars salida=%d chars",
+                retrieval_seconds,
+                time.perf_counter() - generation_started_at,
+                time.perf_counter() - started_at,
+                len(relevant_docs),
+                len(context_text),
+                len(answer),
+            )
 
             return {
                 "answer": answer,

@@ -42,8 +42,10 @@ LLM_PROVIDER = os.getenv("LLM_PROVIDER", "ollama").lower().strip()
 
 # --- Configuración de Ollama (Agente Local) ---
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
 OLLAMA_TEMPERATURE = float(os.getenv("OLLAMA_TEMPERATURE", "0.1"))
+OLLAMA_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "-1m")
+OLLAMA_NUM_PREDICT = int(os.getenv("OLLAMA_NUM_PREDICT", "192"))
 
 # --- Configuración de Google Gemini (Opcional / Fallback) ---
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "")
@@ -60,11 +62,13 @@ EMBEDDING_MODEL = (
     if _configured_embedding_model.lower() == "fastembed"
     else _configured_embedding_model
 )
+EMBEDDING_CACHE_DIR = os.getenv("EMBEDDING_CACHE_DIR", "").strip() or None
 FAISS_PERSIST_DIR = os.getenv("FAISS_PERSIST_DIR", "./faiss_db")
 COLLECTION_NAME = os.getenv("COLLECTION_NAME", "amershop_docs")
 CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "600"))
 CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "100"))
-SEARCH_K = int(os.getenv("SEARCH_K", "8"))
+SEARCH_K = int(os.getenv("SEARCH_K", "4"))
+MAX_CHAT_HISTORY_MESSAGES = int(os.getenv("MAX_CHAT_HISTORY_MESSAGES", "6"))
 
 # --- Configuración de Documentos ---
 DOCUMENTS_DIR = os.getenv("DOCUMENTS_DIR", "./documents")
