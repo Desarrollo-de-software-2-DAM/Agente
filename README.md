@@ -23,6 +23,8 @@ Plataforma API multi-tienda con una interfaz de demostración y una instalación
 
 En la configuración predeterminada, la generación de respuestas se realiza localmente mediante **Ollama**. No requiere una API Key de Gemini ni consume tokens de un servicio de IA externo para generar respuestas. Se necesita conexión a Internet durante la instalación para descargar imágenes, dependencias, el modelo y, cuando corresponda, el modelo de embeddings.
 
+> Guía técnica del proyecto, arquitectura, flujo de datos y optimización de respuestas: [docs/ARQUITECTURA_Y_RENDIMIENTO.md](docs/ARQUITECTURA_Y_RENDIMIENTO.md).
+
 > Proyecto académico de **Desarrollo de Software II**. Esta documentación describe la preparación y ejecución del proyecto con Docker y Docker Compose, correspondiente a la primera entrega. La automatización CI/CD con Jenkins corresponde a la segunda entrega.
 
 ---
@@ -108,7 +110,7 @@ PostgreSQL       FAISS + FastEmbed    Ollama
 |---|---|---|---|
 | `db` | `postgres:16-alpine` | Usuarios e historial | No se publica al host; solo red interna |
 | `ollama` | `ollama/ollama:latest` | Servicio de modelos locales | `127.0.0.1:11434` |
-| `ollama-pull` | `curlimages/curl:latest` | Descarga el modelo configurado y finaliza | No aplica |
+| `ollama-pull` | `curlimages/curl:latest` | Descarga y precarga el modelo configurado | No aplica |
 | `backend` | `backend/Dockerfile` | API, lógica RAG y persistencia | `8000:8000` |
 | `frontend` | `frontend/Dockerfile` | Interfaz Streamlit | `8501:8501` |
 
@@ -119,6 +121,7 @@ PostgreSQL       FAISS + FastEmbed    Ollama
 - Red `amershop_net` tipo `bridge` para la comunicación entre servicios.
 - Volumen `pgdata` para los datos de PostgreSQL.
 - Volumen `ollama_data` para los modelos descargados de Ollama.
+- Volumen `fastembed_cache` para conservar el modelo de embeddings al reconstruir el backend.
 - Volumen `faiss_data` montado en `/app/faiss_db`, que coincide con la ruta predeterminada `FAISS_PERSIST_DIR=./faiss_db` desde el directorio de trabajo del backend.
 - El índice registra el modelo de embeddings, la fragmentación y una huella del contenido indexado. Si cambian los parámetros o los documentos, el backend descarta únicamente los archivos de ese índice y lo reconstruye al iniciar.
 
@@ -214,8 +217,10 @@ Editar `.env` antes de iniciar el sistema. La configuración predeterminada usa 
 STORE_NAME=Amershop
 LLM_PROVIDER=ollama
 OLLAMA_BASE_URL=http://ollama:11434
-OLLAMA_MODEL=llama3.2
+OLLAMA_MODEL=llama3.2:1b
 OLLAMA_TEMPERATURE=0.1
+OLLAMA_KEEP_ALIVE=-1m
+OLLAMA_NUM_PREDICT=192
 
 POSTGRES_USER=agente
 POSTGRES_PASSWORD=reemplazar_por_una_clave_segura
@@ -239,11 +244,15 @@ GOOGLE_API_KEY=
 | `STORE_NAME` | Nombre de la tienda | Predeterminado: `Amershop` |
 | `LLM_PROVIDER` | Proveedor de generación | `ollama` es el predeterminado; `gemini` requiere `GOOGLE_API_KEY` |
 | `OLLAMA_BASE_URL` | Dirección de Ollama | En Compose: `http://ollama:11434`; fuera de Docker: normalmente `http://localhost:11434` |
-| `OLLAMA_MODEL` | Modelo de Ollama | Predeterminado: `llama3.2` |
+| `OLLAMA_MODEL` | Modelo de Ollama | Predeterminado: `llama3.2:1b`, más ligero; `llama3.2` usa más recursos y puede dar respuestas mejores |
 | `OLLAMA_TEMPERATURE` | Temperatura de generación | Predeterminado: `0.1` |
+| `OLLAMA_KEEP_ALIVE` | Tiempo que Ollama conserva el modelo cargado | `-1m` mantiene el modelo cargado mientras Ollama siga activo; consume memoria |
+| `OLLAMA_NUM_PREDICT` | Máximo de tokens generados por respuesta | Predeterminado: `192`; limitar la salida reduce generación larga |
 | `EMBEDDING_MODEL` | Modelo de embeddings multilingüe de FastEmbed | Predeterminado: `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2`; cambiarlo requiere regenerar el índice |
 | `CHUNK_SIZE`, `CHUNK_OVERLAP` | Tamaño y solapamiento de fragmentos | Predeterminados: `600` y `100` caracteres; cambiar estos valores también regenera el índice |
-| `SEARCH_K` | Cantidad máxima de fragmentos recuperados | Predeterminado: `8` |
+| `SEARCH_K` | Cantidad máxima de fragmentos recuperados | Predeterminado: `4`, para reducir el contexto |
+| `MAX_CHAT_HISTORY_MESSAGES` | Mensajes previos enviados al modelo | Predeterminado: `6` mensajes (tres turnos) |
+| `EMBEDDING_CACHE_DIR` | Caché del modelo de embeddings | En Docker: `/app/fastembed_cache`, guardado en un volumen |
 | `GOOGLE_API_KEY` | Clave para proveedor Gemini | No es necesaria con `LLM_PROVIDER=ollama` |
 | `LLM_MODEL_AGENT`, `LLM_MODEL_GRADER` | Modelos Gemini | Solo se utilizan al configurar el proveedor Gemini y los componentes correspondientes |
 | `HF_TOKEN` | Token opcional de Hugging Face | Puede permanecer vacío para modelos públicos compatibles |
@@ -282,7 +291,7 @@ El arranque sigue estas dependencias:
 
 1. PostgreSQL inicia y ejecuta su comprobación de salud.
 2. Ollama inicia y espera estar disponible.
-3. `ollama-pull` solicita a Ollama la descarga del modelo configurado y termina cuando la descarga concluye.
+3. `ollama-pull` descarga el modelo configurado y hace una generación mínima para dejarlo cargado antes de habilitar la API.
 4. El backend inicia después de que PostgreSQL esté saludable y `ollama-pull` haya terminado correctamente.
 5. El frontend inicia cuando el backend está saludable.
 
@@ -438,7 +447,7 @@ Esta modalidad ejecuta backend y frontend directamente en el equipo. Requiere Py
 Instalar Ollama siguiendo las instrucciones oficiales para el sistema operativo. Asegurarse de que el servicio esté activo y descargar el modelo configurado, por ejemplo:
 
 ```bash
-ollama pull llama3.2
+ollama pull llama3.2:1b
 ```
 
 ### 12.2 Configurar variables
@@ -448,7 +457,7 @@ Crear `.env` en la raíz del proyecto. Para ejecución fuera de Docker, cambiar:
 ```env
 LLM_PROVIDER=ollama
 OLLAMA_BASE_URL=http://localhost:11434
-OLLAMA_MODEL=llama3.2
+OLLAMA_MODEL=llama3.2:1b
 ```
 
 Si se usará PostgreSQL local, definir `DATABASE_URL` con la dirección, usuario, contraseña y base de datos correspondientes. Si se omite, se utilizará SQLite en `backend/agente_amershop.db`.
@@ -495,7 +504,7 @@ Abrir <http://localhost:8501>. El frontend usa `BACKEND_URL` y, en ejecución lo
 | Docker no conecta | Abrir Docker Desktop o iniciar el servicio Docker y volver a ejecutar `docker compose ps`. |
 | Frontend no conecta al backend | Revisar `docker compose ps` y `docker compose logs --tail=100 backend frontend`. Esperar a que el backend finalice el inicio. |
 | Ollama no responde | Revisar `docker compose logs ollama ollama-pull`; comprobar que el modelo configurado se descargó correctamente. |
-| Modelo no encontrado | Ejecutar `docker compose exec ollama ollama list`. Si falta, descargarlo con `docker compose exec ollama ollama pull llama3.2` (sustituir por el valor real de `OLLAMA_MODEL`). |
+| Modelo no encontrado | Ejecutar `docker compose exec ollama ollama list`. Si falta, descargarlo con `docker compose exec ollama ollama pull llama3.2:1b` (sustituir por el valor real de `OLLAMA_MODEL`). |
 | Puerto 8000 o 8501 ocupado | Cerrar el proceso que utiliza el puerto o cambiar la publicación correspondiente en `docker-compose.yml`. |
 | Contraseña PostgreSQL rechazada después de cambiar `.env` | El volumen existente puede conservar las credenciales iniciales. No ejecutar `down -v` sin confirmar que se pueden borrar los datos. Realizar respaldo y planificar la recreación de la BD. |
 | Cambios documentales no aparecen en el agente | Reconstruir la imagen si los documentos se copian durante el build y revisar el procedimiento de reindexación. Ver la nota de ruta del índice en la sección 3 antes de borrar datos. |

@@ -43,10 +43,16 @@ services:
         condition: service_healthy
     networks:
       - amershop_net
-    command: >
-      sh -c "echo 'Descargando modelo local ${OLLAMA_MODEL:-llama3.2} en Ollama...' &&
-             curl -s -f -X POST http://ollama:11434/api/pull -d '{\"model\": \"${OLLAMA_MODEL:-llama3.2}\", \"stream\": false}' &&
-             echo '✅ Modelo local descargado y listo para usar sin tokens.'"
+    command:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        echo 'Descargando modelo local ${OLLAMA_MODEL:-llama3.2:1b} en Ollama...'
+        curl -s -f -X POST http://ollama:11434/api/pull -d '{"model": "${OLLAMA_MODEL:-llama3.2:1b}", "stream": false}' >/dev/null
+        echo 'Precargando el modelo para la primera consulta...'
+        curl -s -f -X POST http://ollama:11434/api/generate -d '{"model": "${OLLAMA_MODEL:-llama3.2:1b}", "prompt": "", "stream": false, "keep_alive": "${OLLAMA_KEEP_ALIVE:--1m}", "options": {"num_predict": 1}}' >/dev/null
+        echo 'Modelo descargado y precargado.'
 
   backend:
     build:
@@ -62,7 +68,10 @@ services:
       - DATABASE_URL=postgresql+psycopg://${POSTGRES_USER:-agente}:${POSTGRES_PASSWORD:-cambia_esta_clave}@db:5432/${POSTGRES_DB:-agente_db}
       - LLM_PROVIDER=${LLM_PROVIDER:-ollama}
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://ollama:11434}
-      - OLLAMA_MODEL=${OLLAMA_MODEL:-llama3.2}
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-llama3.2:1b}
+      - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:--1m}
+      - OLLAMA_NUM_PREDICT=${OLLAMA_NUM_PREDICT:-192}
+      - EMBEDDING_CACHE_DIR=/app/fastembed_cache
       - HF_TOKEN=${HF_TOKEN:-}
       - PLATFORM_ADMIN_KEY=${PLATFORM_ADMIN_KEY:-}
       - TENANT_DATA_DIR=/app/tenant_data
@@ -71,6 +80,7 @@ services:
     volumes:
       - faiss_data:/app/faiss_db
       - tenant_data:/app/tenant_data
+      - fastembed_cache:/app/fastembed_cache
     extra_hosts:
       - "host.docker.internal:host-gateway"
     healthcheck:
@@ -116,4 +126,5 @@ volumes:
   pgdata:
   faiss_data: {}
   tenant_data: {}
+  fastembed_cache: {}
   ollama_data: {}
