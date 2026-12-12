@@ -39,7 +39,13 @@ pipeline {
 
         stage('Delivery') {
             when {
-                branch 'develop'
+                expression {
+                    def currentBranch = (env.BRANCH_NAME ?: env.GIT_BRANCH ?: '').trim()
+                    currentBranch = currentBranch.replaceFirst('^refs/(heads|remotes)/', '')
+                    currentBranch = currentBranch.replaceFirst('^origin/', '')
+                    currentBranch = currentBranch.replaceFirst('^\\*/', '')
+                    return currentBranch == 'develop'
+                }
             }
             steps {
                 script {
