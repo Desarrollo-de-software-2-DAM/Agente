@@ -257,7 +257,7 @@ La clave privada queda en Credentials de Jenkins, nunca en el repo.
 ### 9.3 Crear el pipeline y webhook
 
 1. Crea un **Multibranch Pipeline**, conecta el repo y usa `Jenkinsfile` desde la raíz. Agrega una credencial GitHub de lectura si el repo es privado.
-2. Habilita descubrimiento de la rama `develop`.
+2. Habilita descubrimiento de la rama `develop`. Si usas un Pipeline sencillo en vez de Multibranch, configura el **Branch Specifier** como `*/develop`; el `Jenkinsfile` normaliza este valor antes de evaluar `Delivery`.
 3. En GitHub crea un webhook `https://ci.tudominio.com/github-webhook/`, tipo `application/json`, evento **push**.
 4. Pulsa **Scan Multibranch Pipeline Now**. El flujo muestra Checkout, Build, Test, Docker Build y Delivery en `develop`.
 
