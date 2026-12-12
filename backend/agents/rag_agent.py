@@ -1,13 +1,23 @@
+"""Agente RAG con generación Gemini y recuperación local ligera."""
+
 import logging
 import re
 import time
-from typing import Dict, Any, Optional
-from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from typing import Any, Dict, Iterator, Optional
+
 from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+
 from config import (
-    LLM_PROVIDER, OLLAMA_BASE_URL, OLLAMA_MODEL, OLLAMA_TEMPERATURE,
-    OLLAMA_KEEP_ALIVE, OLLAMA_NUM_PREDICT, MAX_CHAT_HISTORY_MESSAGES,
-    LLM_MODEL_AGENT, GOOGLE_API_KEY, SEARCH_K, STORE_NAME, build_system_prompt
+    GEMINI_MAX_OUTPUT_TOKENS,
+    GEMINI_TIMEOUT_SECONDS,
+    GOOGLE_API_KEY,
+    LLM_MODEL_AGENT,
+    LLM_PROVIDER,
+    MAX_CHAT_HISTORY_MESSAGES,
+    SEARCH_K,
+    STORE_NAME,
+    build_system_prompt,
 )
 from utils.text_normalize import normalize
 
@@ -17,6 +27,8 @@ NO_DOCUMENTS_ANSWER = (
     "No encontré información sobre este tema en los documentos disponibles. "
     "Te sugiero consultar con el área correspondiente."
 )
+SERVICE_BUSY_ANSWER = "Gemini no está disponible ahora. Inténtalo de nuevo en un momento."
+TIMEOUT_ANSWER = "Gemini tardó más del límite configurado. Inténtalo de nuevo con una pregunta más corta."
 _GREETING_WORDS = {
     "buenas", "buenos", "dia", "dias", "hola", "hey", "noches", "saludos", "tardes"
 }
@@ -31,173 +43,141 @@ def _is_greeting(question: str) -> bool:
 
 
 def create_llm_instance():
-    """
-    Crea la instancia del modelo de lenguaje según la configuración.
-    Por defecto usa Ollama (100% local, sin tokens ni costos).
-    """
-    if LLM_PROVIDER == "ollama":
-        logger.info(f"Inicializando Agente con LLM Local Ollama (modelo: {OLLAMA_MODEL}, url: {OLLAMA_BASE_URL})")
-        try:
-            from langchain_ollama import ChatOllama
-            return ChatOllama(
-                model=OLLAMA_MODEL,
-                base_url=OLLAMA_BASE_URL,
-                temperature=OLLAMA_TEMPERATURE,
-                keep_alive=OLLAMA_KEEP_ALIVE,
-                num_predict=OLLAMA_NUM_PREDICT,
-            )
-        except (ImportError, Exception) as e:
-            logger.warning(f"langchain_ollama falló ({e}). Intentando langchain_community...")
-            from langchain_community.chat_models import ChatOllama
-            return ChatOllama(
-                model=OLLAMA_MODEL,
-                base_url=OLLAMA_BASE_URL,
-                temperature=OLLAMA_TEMPERATURE,
-                keep_alive=OLLAMA_KEEP_ALIVE,
-                num_predict=OLLAMA_NUM_PREDICT,
-            )
-    elif LLM_PROVIDER == "gemini":
-        logger.info(f"Inicializando Agente con Google Gemini (modelo: {LLM_MODEL_AGENT})")
-        from langchain_google_genai import ChatGoogleGenerativeAI
-        if not GOOGLE_API_KEY:
-            raise ValueError("GOOGLE_API_KEY es requerida para el proveedor 'gemini'.")
-        return ChatGoogleGenerativeAI(
-            model=LLM_MODEL_AGENT,
-            google_api_key=GOOGLE_API_KEY,
-            temperature=0.1,
-        )
-    else:
-        # Fallback predeterminado a Ollama
-        logger.warning(f"Proveedor '{LLM_PROVIDER}' no reconocido. Usando Ollama local por defecto.")
-        from langchain_ollama import ChatOllama
-        return ChatOllama(
-            model=OLLAMA_MODEL,
-            base_url=OLLAMA_BASE_URL,
-            temperature=OLLAMA_TEMPERATURE,
-            keep_alive=OLLAMA_KEEP_ALIVE,
-            num_predict=OLLAMA_NUM_PREDICT,
-        )
+    """Crea el cliente de Gemini sin descargar modelos en la VPS."""
+    if LLM_PROVIDER != "gemini":
+        raise ValueError("El único proveedor habilitado es Gemini (LLM_PROVIDER=gemini).")
+    if not GOOGLE_API_KEY:
+        raise ValueError("Configura GOOGLE_API_KEY en el archivo .env para iniciar Gemini.")
+
+    from langchain_google_genai import ChatGoogleGenerativeAI
+
+    return ChatGoogleGenerativeAI(
+        model=LLM_MODEL_AGENT,
+        api_key=GOOGLE_API_KEY,
+        max_output_tokens=GEMINI_MAX_OUTPUT_TOKENS,
+        thinking_level="minimal",
+        timeout=GEMINI_TIMEOUT_SECONDS,
+        # Google GenAI interprets max_retries=0 as its default retry policy.
+        # One attempt avoids exponential backoff adding minutes to a failed turn.
+        max_retries=1,
+    )
+
+
+def _user_error(exc: Exception) -> str:
+    message = str(exc).casefold()
+    if "timeout" in message or "timed out" in message:
+        return TIMEOUT_ANSWER
+    if any(term in message for term in ("429", "503", "unavailable", "resource_exhausted")):
+        return SERVICE_BUSY_ANSWER
+    if "api key" in message or "api_key" in message:
+        return "Gemini no está configurado. Revisa GOOGLE_API_KEY en el archivo .env."
+    return "No pude generar la respuesta. Inténtalo de nuevo en un momento."
 
 
 class RAGAgent:
-    """
-    Agente principal de RAG (Retrieval-Augmented Generation) para Amershop.
-    Soporta LLM Local (Ollama) sin consumo de tokens ni costos de API,
-    así como búsqueda híbrida (vectorial FAISS + palabras clave con sinónimos).
-    """
+    """Agente para una tienda; usa su índice aislado y Gemini Flash-Lite."""
 
-    def __init__(self, vector_store_manager, llm=None, store_name: Optional[str] = None, currency: str = "COP"):
+    def __init__(
+        self,
+        vector_store_manager,
+        llm=None,
+        store_name: Optional[str] = None,
+        currency: str = "COP",
+    ):
         self.vector_store_manager = vector_store_manager
         self.llm = llm if llm is not None else create_llm_instance()
         self.store_name = store_name or STORE_NAME
-        self.currency = currency
-
-        system_message_content = f"""{build_system_prompt(self.store_name, self.currency)}
+        system_message_content = f"""{build_system_prompt(self.store_name, currency)}
 
 Contexto de los documentos oficiales:
 {{context}}"""
-
-        self.prompt = ChatPromptTemplate.from_messages(
-            [
-                ("system", system_message_content),
-                MessagesPlaceholder(variable_name="chat_history", optional=True),
-                ("human", "{question}")
-            ]
-        )
-
+        self.prompt = ChatPromptTemplate.from_messages([
+            ("system", system_message_content),
+            MessagesPlaceholder(variable_name="chat_history", optional=True),
+            ("human", "{question}"),
+        ])
         self.chain = self.prompt | self.llm | StrOutputParser()
 
+    def _prepare(self, question: str, chat_history: Optional[list]):
+        history = (chat_history or [])[-max(0, MAX_CHAT_HISTORY_MESSAGES):]
+        if MAX_CHAT_HISTORY_MESSAGES <= 0:
+            history = []
+        started = time.perf_counter()
+        relevant_docs = (
+            self.vector_store_manager.search(question, k=SEARCH_K)
+            if self.vector_store_manager is not None else []
+        )
+        retrieval_seconds = time.perf_counter() - started
+        sources = list(dict.fromkeys(
+            doc.metadata.get("source", "desconocido") for doc in relevant_docs
+        ))
+        context = "\n\n".join(
+            f"Fuente: {doc.metadata.get('source', 'desconocido')}\nContenido: {doc.page_content}"
+            for doc in relevant_docs
+        )
+        return history, relevant_docs, sources, context, retrieval_seconds, started
+
+    def _empty_answer(self, question: str) -> str:
+        if _is_greeting(question):
+            return f"¡Hola! Soy el asistente virtual de {self.store_name}. ¿En qué puedo ayudarte?"
+        return NO_DOCUMENTS_ANSWER
+
     def query(self, question: str, chat_history: Optional[list] = None) -> Dict[str, Any]:
-        """
-        Ejecuta el ciclo RAG: búsqueda híbrida sobre FAISS y generación de respuesta con LLM.
-        """
-        if chat_history is None:
-            chat_history = []
-        max_history_messages = max(0, MAX_CHAT_HISTORY_MESSAGES)
-        chat_history = chat_history[-max_history_messages:] if max_history_messages else []
-        started_at = time.perf_counter()
+        history, docs, sources, context, retrieval, started = self._prepare(question, chat_history)
+        if not docs:
+            answer = self._empty_answer(question)
+            logger.info("RAG sin documentos: búsqueda=%.3fs total=%.3fs", retrieval, time.perf_counter()-started)
+            return {"answer": answer, "sources": [], "context_docs": []}
 
         try:
-            # 1. Búsqueda híbrida (vectorial MMR + palabras clave + sinónimos)
-            relevant_docs = []
-            retrieval_started_at = time.perf_counter()
-            if self.vector_store_manager is not None:
-                relevant_docs = self.vector_store_manager.search(question, k=SEARCH_K)
-            retrieval_seconds = time.perf_counter() - retrieval_started_at
-
-            sources = list(dict.fromkeys(
-                doc.metadata.get("source", "desconocido")
-                for doc in relevant_docs
-            ))
-
-            if not relevant_docs:
-                answer = (
-                    f"¡Hola! Soy el asistente virtual de {self.store_name}. "
-                    "¿En qué puedo ayudarte?"
-                    if _is_greeting(question)
-                    else NO_DOCUMENTS_ANSWER
-                )
-                logger.info(
-                    "RAG completado sin documentos: recuperacion=%.2fs total=%.2fs",
-                    retrieval_seconds,
-                    time.perf_counter() - started_at,
-                )
-                return {
-                    "answer": answer,
-                    "sources": [],
-                    "context_docs": [],
-                }
-
-            # Formatear el contexto
-            context_text = "\n\n".join([
-                f"Fuente: {doc.metadata.get('source', 'desconocido')}\nContenido: {doc.page_content}"
-                for doc in relevant_docs
-            ])
-
-            # 2. Generación con el LLM (Ollama local o Gemini)
-            generation_started_at = time.perf_counter()
+            generation = time.perf_counter()
             answer = self.chain.invoke({
-                "context": context_text,
+                "context": context,
                 "question": question,
-                "chat_history": chat_history
+                "chat_history": history,
             })
             logger.info(
-                "RAG completado: recuperacion=%.2fs generacion=%.2fs total=%.2fs docs=%d entrada=%d chars salida=%d chars",
-                retrieval_seconds,
-                time.perf_counter() - generation_started_at,
-                time.perf_counter() - started_at,
-                len(relevant_docs),
-                len(context_text),
-                len(answer),
+                "RAG Gemini: búsqueda=%.3fs generación=%.3fs total=%.3fs docs=%d entrada=%d salida=%d",
+                retrieval, time.perf_counter()-generation, time.perf_counter()-started,
+                len(docs), len(context), len(answer),
             )
+            return {"answer": answer, "sources": sources, "context_docs": docs}
+        except Exception as exc:
+            logger.exception("Falló la generación Gemini")
+            return {"answer": _user_error(exc), "sources": sources, "context_docs": docs}
 
-            return {
-                "answer": answer,
-                "sources": sources,
-                "context_docs": relevant_docs
-            }
+    def query_stream(
+        self, question: str, chat_history: Optional[list] = None
+    ) -> Iterator[dict[str, Any]]:
+        """Emite fragmentos tan pronto como Gemini los produce."""
+        history, docs, sources, context, retrieval, started = self._prepare(question, chat_history)
+        yield {"type": "sources", "sources": sources}
+        if not docs:
+            answer = self._empty_answer(question)
+            yield {"type": "token", "text": answer}
+            yield {"type": "done"}
+            logger.info("RAG stream sin documentos: búsqueda=%.3fs", retrieval)
+            return
 
-        except Exception as e:
-            error_str = str(e)
-            logger.error(f"Error procesando la consulta RAG: {error_str}")
-
-            # Mensajes amigables según el tipo de error
-            if "Connection refused" in error_str or "11434" in error_str:
-                user_msg = (
-                    "⚠️ No se pudo conectar con el servicio local de Ollama (puerto 11434). "
-                    "Verifica que el contenedor o servicio 'ollama' esté corriendo y que el modelo "
-                    f"'{OLLAMA_MODEL}' esté descargado con: `ollama pull {OLLAMA_MODEL}`."
-                )
-            elif "not found" in error_str.lower() and "model" in error_str.lower():
-                user_msg = (
-                    f"⚠️ El modelo local '{OLLAMA_MODEL}' no está descargado aún en Ollama. "
-                    f"Ejecuta en tu servidor: `docker exec -it agente_ollama ollama pull {OLLAMA_MODEL}`."
-                )
-            else:
-                user_msg = f"Ocurrió un error al procesar tu consulta: {error_str}"
-
-            return {
-                "answer": user_msg,
-                "sources": [],
-                "context_docs": []
-            }
+        generation = time.perf_counter()
+        output_chars = 0
+        try:
+            for part in self.chain.stream({
+                "context": context,
+                "question": question,
+                "chat_history": history,
+            }):
+                text = str(part)
+                if text:
+                    output_chars += len(text)
+                    yield {"type": "token", "text": text}
+            yield {"type": "done"}
+            logger.info(
+                "RAG Gemini stream: búsqueda=%.3fs generación=%.3fs total=%.3fs docs=%d entrada=%d salida=%d",
+                retrieval, time.perf_counter()-generation, time.perf_counter()-started,
+                len(docs), len(context), output_chars,
+            )
+        except Exception as exc:
+            logger.exception("Falló el streaming de Gemini")
+            yield {"type": "error", "text": _user_error(exc)}
+            yield {"type": "done"}

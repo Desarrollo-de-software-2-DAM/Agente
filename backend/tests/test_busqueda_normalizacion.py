@@ -8,7 +8,7 @@ import pytest
 
 from loaders.multi_loader import load_all_documents
 from utils.text_normalize import expand_query, keyword_search, normalize, tokenize
-from vectorstore.faiss_store import VectorStoreManager
+from retrieval.keyword_store import KeywordIndexManager
 
 DOCS_DIR = Path(__file__).resolve().parent.parent / "documents"
 
@@ -61,13 +61,9 @@ def test_pregunta_por_telefono_prioriza_datos_oficiales():
         metadata={"source": "datos_oficiales.md"},
     )
 
-    class FakeVectorStore:
-        def max_marginal_relevance_search(self, query, k, fetch_k):
-            return [producto]
-
-    manager = object.__new__(VectorStoreManager)
-    manager.vector_store = FakeVectorStore()
+    manager = object.__new__(KeywordIndexManager)
     manager._all_documents = [producto, contacto]
+    manager._rebuild_search_cache()
 
     results = manager.search("¿Cuál es su teléfono?", k=2)
 

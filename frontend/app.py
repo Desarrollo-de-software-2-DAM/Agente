@@ -4,6 +4,8 @@ Plataforma API multi-tienda con demostración interactiva.
 """
 
 import os
+import json
+import time
 from pathlib import Path
 import requests
 import streamlit as st
@@ -20,38 +22,53 @@ st.set_page_config(
 # URL del backend (obtenida desde la variable de entorno de Docker)
 BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:8000")
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
-CHAT_REQUEST_TIMEOUT_SECONDS = 300
+CHAT_CONNECT_TIMEOUT_SECONDS = 1
+CHAT_READ_TIMEOUT_SECONDS = 3
+CHAT_TOTAL_TIMEOUT_SECONDS = 10
 
 _project_root = Path(__file__).resolve().parent
 LOGO_PATH = os.path.join(_project_root, "assets", "logo.jpg")
 
 
-def query_backend_api(prompt: str, messages_history: list) -> tuple[str, list[str]]:
-    """Envía la consulta al contenedor del Backend por HTTP."""
+def stream_backend_api(prompt: str, messages_history: list):
+    """Lee eventos SSE para mostrar el primer texto sin esperar la respuesta completa."""
+    started = time.monotonic()
     try:
-        response = requests.post(
-            f"{BACKEND_URL}/chat",
+        with requests.post(
+            f"{BACKEND_URL}/chat/stream",
             json={
                 "prompt": prompt,
                 "chat_history": messages_history,
                 "username": st.session_state.get("username"),
             },
-            timeout=CHAT_REQUEST_TIMEOUT_SECONDS,
-        )
-        if response.status_code == 200:
-            data = response.json()
-            return data.get("answer", "Sin respuesta."), data.get("sources", [])
-        else:
-            return f"Error en el servidor: {response.status_code} - {response.text}", []
+            stream=True,
+            timeout=(CHAT_CONNECT_TIMEOUT_SECONDS, CHAT_READ_TIMEOUT_SECONDS),
+        ) as response:
+            if response.status_code != 200:
+                yield f"Error en el servidor: {response.status_code} - {response.text}"
+                return
+            for line in response.iter_lines(decode_unicode=True):
+                if time.monotonic() - started > CHAT_TOTAL_TIMEOUT_SECONDS:
+                    yield "La solicitud superó el límite de tiempo. Inténtalo de nuevo."
+                    return
+                if not line or not line.startswith("data:"):
+                    continue
+                try:
+                    event = json.loads(line[5:].strip())
+                except json.JSONDecodeError:
+                    continue
+                if event.get("type") == "sources":
+                    st.session_state["last_chat_sources"] = event.get("sources", [])
+                elif event.get("type") == "token":
+                    yield event.get("text", "")
+                elif event.get("type") == "error":
+                    yield event.get("text", "No pude generar la respuesta.")
     except requests.exceptions.ConnectionError:
-        return "⚠️ No se pudo conectar con el servicio Backend. Verifica que el contenedor 'agente_backend' esté corriendo.", []
+        yield "No se pudo conectar con el backend. Revisa que Docker Compose esté activo."
     except requests.exceptions.Timeout:
-        return (
-            "⚠️ El modelo tardó más de lo esperado y la solicitud superó "
-            f"{CHAT_REQUEST_TIMEOUT_SECONDS} segundos. Inténtalo nuevamente."
-        ), []
-    except Exception as e:
-        return f"Error de conexión: {e}", []
+        yield "Gemini tardó demasiado en responder. Inténtalo otra vez en un momento."
+    except requests.RequestException:
+        yield "Falló la conexión con el backend. Inténtalo de nuevo."
 
 
 def login_backend_api(username: str, password: str):
@@ -260,8 +277,8 @@ def render_sidebar():
         st.markdown("""
             <div style="font-size: 11px; color: #6e6e88; text-align: center;">
                 Backend: <code>FastAPI</code><br>
-                LLM: <code>Ollama Local (0 Tokens)</code><br>
-                Vector Store: <code>FAISS</code><br>
+                LLM: <code>Gemini Flash-Lite</code><br>
+                Búsqueda: <code>Índice léxico local</code><br>
                 BD: <code>PostgreSQL 16</code>
             </div>
         """, unsafe_allow_html=True)
@@ -377,12 +394,12 @@ def render_chat():
             st.markdown(prompt)
 
         with st.chat_message("assistant", avatar=avatar_logo):
-            with st.spinner("🧠 Consultando base de conocimiento con IA Local..."):
-                answer, sources = query_backend_api(prompt, st.session_state["messages"])
-                st.markdown(answer)
-                if sources:
-                    st.text("Fuentes: " + ", ".join(sources))
-                st.session_state["messages"].append({"role": "assistant", "content": answer})
+            st.session_state["last_chat_sources"] = []
+            answer = st.write_stream(stream_backend_api(prompt, st.session_state["messages"]))
+            sources = st.session_state.pop("last_chat_sources", [])
+            if sources:
+                st.text("Fuentes: " + ", ".join(sources))
+            st.session_state["messages"].append({"role": "assistant", "content": answer})
 
 
 def main():

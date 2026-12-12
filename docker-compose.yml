@@ -17,46 +17,10 @@ services:
     networks:
       - amershop_net
 
-  ollama:
-    image: ollama/ollama:latest
-    container_name: agente_ollama
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:11434:11434"
-    volumes:
-      - ollama_data:/root/.ollama
-    healthcheck:
-      test: ["CMD", "ollama", "list"]
-      interval: 10s
-      timeout: 5s
-      retries: 6
-      start_period: 10s
-    networks:
-      - amershop_net
-
-  ollama-pull:
-    image: curlimages/curl:latest
-    container_name: agente_ollama_pull
-    restart: "no"
-    depends_on:
-      ollama:
-        condition: service_healthy
-    networks:
-      - amershop_net
-    command:
-      - /bin/sh
-      - -c
-      - |
-        set -e
-        echo 'Descargando modelo local ${OLLAMA_MODEL:-llama3.2:1b} en Ollama...'
-        curl -s -f -X POST http://ollama:11434/api/pull -d '{"model": "${OLLAMA_MODEL:-llama3.2:1b}", "stream": false}' >/dev/null
-        echo 'Precargando el modelo para la primera consulta...'
-        curl -s -f -X POST http://ollama:11434/api/generate -d '{"model": "${OLLAMA_MODEL:-llama3.2:1b}", "prompt": "", "stream": false, "keep_alive": "${OLLAMA_KEEP_ALIVE:--1m}", "options": {"num_predict": 1}}' >/dev/null
-        echo 'Modelo descargado y precargado.'
-
   backend:
     build:
       context: ./backend
+      target: runtime
     container_name: agente_backend
     restart: unless-stopped
     ports:
@@ -66,34 +30,29 @@ services:
     environment:
       - PYTHONUNBUFFERED=1
       - DATABASE_URL=postgresql+psycopg://${POSTGRES_USER:-agente}:${POSTGRES_PASSWORD:-cambia_esta_clave}@db:5432/${POSTGRES_DB:-agente_db}
-      - LLM_PROVIDER=${LLM_PROVIDER:-ollama}
-      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://ollama:11434}
-      - OLLAMA_MODEL=${OLLAMA_MODEL:-llama3.2:1b}
-      - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:--1m}
-      - OLLAMA_NUM_PREDICT=${OLLAMA_NUM_PREDICT:-192}
-      - EMBEDDING_CACHE_DIR=/app/fastembed_cache
-      - HF_TOKEN=${HF_TOKEN:-}
+      - LLM_MODEL_AGENT=${LLM_MODEL_AGENT:-gemini-3.1-flash-lite}
+      - GOOGLE_API_KEY=${GOOGLE_API_KEY:-}
+      - GEMINI_TIMEOUT_SECONDS=${GEMINI_TIMEOUT_SECONDS:-2.5}
+      - GEMINI_MAX_OUTPUT_TOKENS=${GEMINI_MAX_OUTPUT_TOKENS:-128}
+      - SEARCH_K=${SEARCH_K:-3}
+      - MAX_CHAT_HISTORY_MESSAGES=${MAX_CHAT_HISTORY_MESSAGES:-4}
+      - INDEX_PERSIST_DIR=/app/keyword_index
       - PLATFORM_ADMIN_KEY=${PLATFORM_ADMIN_KEY:-}
       - TENANT_DATA_DIR=/app/tenant_data
       - CORS_ORIGINS=${CORS_ORIGINS:-*}
       - API_ROOT_PATH=${API_ROOT_PATH:-}
     volumes:
-      - faiss_data:/app/faiss_db
+      - keyword_index:/app/keyword_index
       - tenant_data:/app/tenant_data
-      - fastembed_cache:/app/fastembed_cache
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/').read()"]
       interval: 15s
       timeout: 5s
       retries: 8
-      start_period: 5m
+      start_period: 45s
     depends_on:
       db:
         condition: service_healthy
-      ollama-pull:
-        condition: service_completed_successfully
     networks:
       - amershop_net
 
@@ -124,7 +83,5 @@ networks:
 
 volumes:
   pgdata:
-  faiss_data: {}
   tenant_data: {}
-  fastembed_cache: {}
-  ollama_data: {}
+  keyword_index: {}

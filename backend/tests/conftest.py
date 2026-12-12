@@ -13,9 +13,9 @@ sys.path.insert(0, str(BACKEND_DIR))
 
 # Configurar variables de entorno antes de importar módulos
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
-os.environ["LLM_PROVIDER"] = "ollama"
-os.environ["OLLAMA_MODEL"] = "llama3.2"
-os.environ["OLLAMA_BASE_URL"] = "http://localhost:11434"
+os.environ["LLM_PROVIDER"] = "gemini"
+os.environ["LLM_MODEL_AGENT"] = "gemini-3.1-flash-lite"
+os.environ["GOOGLE_API_KEY"] = "test-key-not-used"
 
 import pytest
 from sqlalchemy import create_engine

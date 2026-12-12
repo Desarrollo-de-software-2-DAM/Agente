@@ -27,7 +27,8 @@ pipeline {
 
         stage('Test') {
             steps {
-                sh 'docker compose run --rm --build --no-deps -v "$WORKSPACE/test:/app/test:ro" backend pytest -q test tests'
+                sh 'docker build --target test -t agente-backend-test "$WORKSPACE/backend"'
+                sh 'docker run --rm -v "$WORKSPACE/test:/app/test:ro" -v "$WORKSPACE/backend/tests:/app/tests:ro" agente-backend-test pytest -q test tests'
             }
         }
 

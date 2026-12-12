@@ -1,6 +1,6 @@
 # Conectar una tienda a Tienda IA
 
-La API permite registrar varias tiendas en una misma instalación. Cada tienda tiene una clave privada, documentos e índice RAG aislados, nombre, color de marca, mensaje inicial y moneda. La tienda conserva sus datos en el volumen `tenant_data`.
+La API permite registrar varias tiendas en una misma instalación. Cada tienda tiene una clave privada, documentos e índice de búsqueda léxica aislados, nombre, color de marca, mensaje inicial y moneda. Los datos de la tienda se conservan en el volumen `tenant_data` y el agente genera respuestas con Gemini Flash-Lite.
 
 ## 1. Preparar la clave de administración
 
@@ -46,6 +46,20 @@ curl -X POST https://api.ejemplo.com/v1/stores/mercado-verde/chat \
 
 La respuesta contiene `answer`, `sources` y el identificador de la tienda. Puedes enviar turnos anteriores como `chat_history`. Las rutas heredadas `/chat`, `/login` y `/history/{username}` se conservan para la aplicación Amershop.
 
+Para mostrar texto a medida que llega, usa el endpoint SSE:
+
+```bash
+curl -N -X POST https://api.ejemplo.com/v1/stores/mercado-verde/chat/stream \
+  -H "X-Store-API-Key: $STORE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -H "Accept: text/event-stream" \
+  -d '{"prompt":"¿Cuánto cuesta el producto más económico?","chat_history":[]}'
+```
+
+Cada evento SSE contiene JSON: `sources` enumera fuentes, `token` contiene un fragmento de texto, `done` finaliza el turno y `error` reporta un fallo. El endpoint JSON `/chat` sigue disponible para integraciones que prefieren recibir la respuesta completa.
+
+El índice y los archivos se mantienen en el servidor; para generar una respuesta se envían a Gemini el prompt, el historial reciente y los fragmentos recuperados. Gemini API publica un nivel gratuito sujeto a cuotas y puede usar contenido del nivel gratuito para mejorar sus productos. No cargues información confidencial sin revisar las condiciones vigentes de Google y los acuerdos de tu tienda.
+
 ## Rutas
 
 | Método y ruta | Acceso | Uso |
@@ -57,8 +71,10 @@ La respuesta contiene `answer`, `sources` y el identificador de la tienda. Puede
 | `GET /v1/stores/{slug}` | Público | Leer datos de marca |
 | `POST /v1/stores/{slug}/documents` | Clave de tienda `X-Store-API-Key` | Cargar y volver a indexar documentos |
 | `POST /v1/stores/{slug}/chat` | Clave de tienda `X-Store-API-Key` | Consultar el agente aislado |
+| `POST /v1/stores/{slug}/chat/stream` | Clave de tienda `X-Store-API-Key` | Consultar el agente y recibir eventos SSE |
 | `GET /v1/demo/store` | Público | Leer la ficha de Casa Nómada |
 | `POST /v1/demo/chat` | Público | Probar el agente con documentos ficticios |
+| `POST /v1/demo/chat/stream` | Público | Recibir la respuesta de demostración por SSE |
 | `GET /docs` | Público | Swagger / OpenAPI |
 
 La demostración es pública y usa solo datos ficticios. Para producción, protege la API de cada tienda desde el backend que integra la tienda; configura además firewall, TLS, límites de solicitudes y una política CORS ajustada a los dominios que uses.

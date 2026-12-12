@@ -39,12 +39,11 @@ Los siguientes puntos aparecen como pendientes en el registro del proyecto y no 
    docker compose exec backend python scripts/generar_datos_oficiales.py
    ```
 
-4. Asegurarse de que el archivo generado actualizado se incluya en el proyecto y que el índice vectorial se regenere conforme a la configuración efectiva del `VectorStoreManager`.
-5. Ejecutar las pruebas automatizadas y el script de auditoría:
+4. Asegurarse de que el archivo generado actualizado se incluya en el proyecto y que el índice léxico por tienda se regenere a partir de los documentos vigentes.
+5. Jenkins ejecuta las suites automatizadas dentro de un contenedor Docker. El script de auditoría puede ejecutarse dentro del contenedor backend:
 
    ```bash
-   docker compose exec backend pytest -q
    docker compose exec backend python scripts/auditar_datos.py
    ```
 
-> El backend usa `FAISS_PERSIST_DIR` y el valor predeterminado `./faiss_db/` coincide con el volumen `faiss_data` montado en `/app/faiss_db`. Si cambian los documentos, el modelo de embeddings o el tamaño de fragmento, el índice se invalida y se reconstruye al iniciar.
+> El backend conserva un índice léxico por tienda en `INDEX_PERSIST_DIR` y `TENANT_DATA_DIR`. Si cambian los documentos o el tamaño de fragmento, el índice correspondiente se reconstruye desde las fuentes. No se descarga un modelo de embeddings.

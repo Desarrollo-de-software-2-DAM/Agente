@@ -2,9 +2,8 @@
 Normalización de texto y expansión de consultas (tarjeta #13).
 
 Problema que resuelve: el usuario pregunta por "portátiles" pero los documentos
-dicen "Laptops". Los embeddings por defecto (FastEmbed, modelo en inglés) no
-relacionan ambos términos de forma fiable, así que normalizamos (tildes,
-mayúsculas, plurales) y expandimos la consulta con sinónimos del dominio.
+dicen "Laptops". La búsqueda léxica normaliza tildes, mayúsculas y plurales, y
+expande la consulta con sinónimos del dominio.
 """
 
 import math

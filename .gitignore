@@ -12,7 +12,7 @@ env/
 # ChromaDB persistent storage
 chroma_db/
 tenant_data/
-faiss_db/
+keyword_index/
 
 # IDE
 .vscode/
