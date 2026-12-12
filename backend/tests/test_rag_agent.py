@@ -10,7 +10,7 @@ from agents.rag_agent import RAGAgent
 
 
 class FakeLLM:
-    """LLM falso para pruebas deterministas sin conexión a Ollama/Gemini."""
+    """LLM falso para pruebas deterministas sin conexión a un proveedor externo."""
 
     def __init__(self, response_text: str = "Respuesta simulada"):
         self.response_text = response_text

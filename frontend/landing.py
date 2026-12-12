@@ -1,14 +1,16 @@
 """Landing de Vitrina y tienda interactiva de demostración."""
 
 import html
+import json
 import os
 import re
+import time
 
 import requests
 import streamlit as st
 
 BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:8000").rstrip("/")
-DEMO_TIMEOUT_SECONDS = 300
+DEMO_TIMEOUT_SECONDS = 10
 
 _FALLBACK_STORE = {
     "slug": "casa-nomada",
@@ -133,20 +135,37 @@ def render_landing_page():
 
 
 def _ask_demo_agent(prompt, history):
+    started = time.monotonic()
     try:
-        response = requests.post(
-            f"{BACKEND_URL}/v1/demo/chat",
+        with requests.post(
+            f"{BACKEND_URL}/v1/demo/chat/stream",
             json={"prompt": prompt, "chat_history": history},
-            timeout=DEMO_TIMEOUT_SECONDS,
-        )
-        if response.ok:
-            data = response.json()
-            return data.get("answer", "No recibí una respuesta."), data.get("sources", [])
-        return f"La API respondió {response.status_code}: {response.text}", []
+            stream=True,
+            timeout=(1, 3),
+        ) as response:
+            if not response.ok:
+                yield f"La API respondió {response.status_code}: {response.text}"
+                return
+            for line in response.iter_lines(decode_unicode=True):
+                if time.monotonic() - started > DEMO_TIMEOUT_SECONDS:
+                    yield "La respuesta superó el límite de tiempo. Inténtalo de nuevo."
+                    return
+                if not line or not line.startswith("data:"):
+                    continue
+                try:
+                    event = json.loads(line[5:].strip())
+                except json.JSONDecodeError:
+                    continue
+                if event.get("type") == "sources":
+                    st.session_state["demo_sources"] = event.get("sources", [])
+                elif event.get("type") == "token":
+                    yield event.get("text", "")
+                elif event.get("type") == "error":
+                    yield event.get("text", "No pude generar la respuesta.")
     except requests.Timeout:
-        return "La respuesta tardó demasiado. Inténtalo de nuevo en un momento.", []
+        yield "Gemini tardó demasiado. Inténtalo de nuevo en un momento."
     except requests.RequestException:
-        return "No se pudo conectar con el backend. Inicia los servicios Docker y vuelve a probar.", []
+        yield "No se pudo conectar con el backend. Inicia Docker Compose y vuelve a probar."
 
 
 def render_demo_store():
@@ -216,9 +235,9 @@ def render_demo_store():
             with st.chat_message("user", avatar="◦"):
                 st.markdown(prompt)
             with st.chat_message("assistant", avatar="N"):
-                with st.spinner("Numa está revisando la información de la tienda…"):
-                    answer, sources = _ask_demo_agent(prompt, history)
-                st.markdown(answer)
+                st.session_state["demo_sources"] = []
+                answer = st.write_stream(_ask_demo_agent(prompt, history))
+                sources = st.session_state.pop("demo_sources", [])
                 if sources:
                     st.caption("Fuentes: " + ", ".join(sources))
             messages.append({"role": "assistant", "content": answer})

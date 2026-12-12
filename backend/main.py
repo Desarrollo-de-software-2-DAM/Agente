@@ -1,17 +1,16 @@
-"""
-Amershop — Backend con API FastAPI
-Soporta Agente Local sin tokens (Ollama) y búsqueda híbrida con FAISS.
-"""
+"""Amershop: API FastAPI con Gemini y búsqueda léxica local."""
 
 import os
 import logging
 import hashlib
 import hmac
+import json
 import secrets
 import threading
 from pathlib import Path
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Depends, File, Header, UploadFile
+from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from typing import List, Literal, Optional
@@ -34,15 +33,16 @@ else:
     load_dotenv()
 
 from config import (
-    DOCUMENTS_DIR, LLM_PROVIDER, OLLAMA_MODEL, OLLAMA_BASE_URL,
-    STORE_NAME, APP_TITLE, PLATFORM_ADMIN_KEY, TENANT_DATA_DIR, CORS_ORIGINS
+    DOCUMENTS_DIR, LLM_PROVIDER, LLM_MODEL_AGENT, MAX_CHAT_HISTORY_MESSAGES,
+    STORE_NAME, APP_TITLE, GOOGLE_API_KEY, PLATFORM_ADMIN_KEY, TENANT_DATA_DIR,
+    CORS_ORIGINS
 )
-from vectorstore.faiss_store import VectorStoreManager
+from retrieval.keyword_store import KeywordIndexManager
 from agents.rag_agent import RAGAgent
 
 # IMPORTAR COMPONENTES DE LA BASE DE DATOS
 from db import (
-    Base, engine, get_db, User, Message, TenantStore,
+    Base, engine, get_db, SessionLocal, User, Message, TenantStore,
     hash_password, verify_password, seed_corporate_users
 )
 
@@ -103,7 +103,7 @@ class TenantStoreCreate(BaseModel):
 
 
 # Los índices de cada tienda se almacenan separados para impedir cruces de catálogo.
-_tenant_managers: dict[str, VectorStoreManager] = {}
+_tenant_managers: dict[str, KeywordIndexManager] = {}
 _tenant_agents: dict[str, RAGAgent] = {}
 _tenant_cache_lock = threading.Lock()
 _SUPPORTED_UPLOADS = {".pdf", ".docx", ".xlsx", ".pptx", ".md", ".csv", ".json", ".html", ".htm"}
@@ -138,9 +138,9 @@ def startup_event():
 
     # 2. Inicializar sistema RAG
     try:
-        vector_store = VectorStoreManager()
+        vector_store = KeywordIndexManager()
         agent = RAGAgent(vector_store_manager=vector_store)
-        logger.info(f"Agente RAG inicializado con proveedor: {LLM_PROVIDER} ({OLLAMA_MODEL})")
+        logger.info("Agente RAG inicializado: proveedor=%s modelo=%s", LLM_PROVIDER, LLM_MODEL_AGENT)
     except Exception as e:
         logger.error(f"Error al inicializar agente RAG: {e}")
 
@@ -167,7 +167,8 @@ def health_check():
         "status": "ok",
         "message": f"Backend de {STORE_NAME} activo",
         "llm_provider": LLM_PROVIDER,
-        "model": OLLAMA_MODEL if LLM_PROVIDER == "ollama" else "gemini",
+        "model": LLM_MODEL_AGENT,
+        "llm_configured": bool(GOOGLE_API_KEY),
         "documents_indexed": doc_count
     }
 
@@ -189,11 +190,12 @@ def system_status(db: Session = Depends(get_db)):
     sources = vector_store.get_indexed_sources() if vector_store else []
 
     return {
-        "status": "healthy" if db_ok else "degraded",
+        "status": "healthy" if db_ok and GOOGLE_API_KEY else "degraded",
         "store_name": STORE_NAME,
         "llm_provider": LLM_PROVIDER,
-        "llm_model": OLLAMA_MODEL if LLM_PROVIDER == "ollama" else "gemini",
-        "llm_local": LLM_PROVIDER == "ollama",
+        "llm_model": LLM_MODEL_AGENT,
+        "llm_local": False,
+        "llm_configured": bool(GOOGLE_API_KEY),
         "database_connected": db_ok,
         "total_users": users_count,
         "total_messages": messages_count,
@@ -251,7 +253,7 @@ def _tenant_agent(store: TenantStore) -> RAGAgent:
         if store.slug not in _tenant_agents:
             documents_dir = _store_document_dir(store.slug)
             documents_dir.mkdir(parents=True, exist_ok=True)
-            manager = VectorStoreManager(
+            manager = KeywordIndexManager(
                 persist_directory=str(_store_index_dir(store.slug)),
                 collection_name=f"{store.slug}_docs",
             )
@@ -271,7 +273,7 @@ def _demo_agent() -> RAGAgent:
     with _tenant_cache_lock:
         if "__demo__" not in _tenant_agents:
             demo_index = Path(TENANT_DATA_DIR).resolve() / "demo-index"
-            manager = VectorStoreManager(
+            manager = KeywordIndexManager(
                 persist_directory=str(demo_index),
                 collection_name="casa_nomada_docs",
             )
@@ -415,10 +417,35 @@ def tenant_chat_endpoint(
     return {"store": store.slug, "answer": result.get("answer", "Sin respuesta."), "sources": result.get("sources", [])}
 
 
+@app.post("/v1/stores/{store_slug}/chat/stream", tags=["Agente"])
+def tenant_chat_stream_endpoint(
+    store_slug: str,
+    request: QueryRequest,
+    x_store_api_key: Optional[str] = Header(default=None, alias="X-Store-API-Key"),
+    db: Session = Depends(get_db),
+):
+    """Entrega progresivamente la respuesta del agente de una tienda."""
+    if not request.prompt.strip():
+        raise HTTPException(status_code=422, detail="La consulta no puede estar vacía.")
+    store = _get_tenant_store(store_slug, x_store_api_key, db)
+    selected_agent = _tenant_agent(store)
+    history = [(message.role, message.content) for message in request.chat_history]
+    return StreamingResponse(
+        _sse_events(selected_agent.query_stream(request.prompt, history)),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 @app.get("/v1/demo/store", tags=["Demostración"])
 def get_demo_store():
     """Ficha pública de la tienda de muestra para la landing interactiva."""
     return _DEMO_STORE
+
+
+def _sse_events(events):
+    for event in events:
+        yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
 
 @app.post("/v1/demo/chat", tags=["Demostración"])
@@ -431,6 +458,19 @@ def demo_chat_endpoint(request: QueryRequest):
         chat_history=[(message.role, message.content) for message in request.chat_history],
     )
     return {"store": _DEMO_STORE["slug"], "answer": result.get("answer", "Sin respuesta."), "sources": result.get("sources", [])}
+
+
+@app.post("/v1/demo/chat/stream", tags=["Demostración"])
+def demo_chat_stream_endpoint(request: QueryRequest):
+    """Devuelve la respuesta de demostración en cuanto Gemini genera texto."""
+    if not request.prompt.strip():
+        raise HTTPException(status_code=422, detail="La consulta no puede estar vacía.")
+    history = [(message.role, message.content) for message in request.chat_history]
+    return StreamingResponse(
+        _sse_events(_demo_agent().query_stream(request.prompt, history)),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 # --- Endpoints de Autenticación e Historial ---
@@ -493,19 +533,39 @@ def get_history(username: str, db: Session = Depends(get_db)):
 
 # --- Endpoint del Chat RAG ---
 
+def _format_chat_history(request: QueryRequest) -> list[tuple[str, str]]:
+    history = request.chat_history
+    if history and history[-1].role == "user" and history[-1].content == request.prompt:
+        history = history[:-1]
+    turns = []
+    pending_user = None
+    for message in history:
+        if message.role == "user":
+            pending_user = message.content
+        elif pending_user is not None:
+            turns.extend((("human", pending_user), ("ai", message.content)))
+            pending_user = None
+    return turns[-max(0, MAX_CHAT_HISTORY_MESSAGES):] if MAX_CHAT_HISTORY_MESSAGES else []
+
+
+def _ensure_main_agent() -> None:
+    global agent, vector_store
+    if agent is not None:
+        return
+    try:
+        if vector_store is None:
+            vector_store = KeywordIndexManager()
+        agent = RAGAgent(vector_store_manager=vector_store)
+    except Exception as exc:
+        logger.exception("No se pudo inicializar el agente Gemini")
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
 @app.post("/chat")
 def chat_endpoint(request: QueryRequest, db: Session = Depends(get_db)):
     """Procesa preguntas del usuario y guarda el historial si está logueado."""
     global agent, vector_store
     
-    # Lazy init si por alguna razón no se inicializó en startup
-    if not agent:
-        try:
-            if not vector_store:
-                vector_store = VectorStoreManager()
-            agent = RAGAgent(vector_store_manager=vector_store)
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=f"No se pudo inicializar el agente RAG: {e}")
+    _ensure_main_agent()
 
     try:
         # Buscar el usuario en la BD (solo si no es invitado)
@@ -520,30 +580,7 @@ def chat_endpoint(request: QueryRequest, db: Session = Depends(get_db)):
             db.add(user_msg)
             db.commit()
 
-        # La interfaz incluye el mensaje actual; no se debe repetir en el contexto.
-        history = request.chat_history
-        if (
-            history
-            and history[-1].role == "user"
-            and history[-1].content == request.prompt
-        ):
-            history = history[:-1]
-
-        # Enviar solo turnos completos y recientes al modelo.
-        complete_turns = []
-        pending_user_message = None
-        for message in history:
-            if message.role == "user":
-                pending_user_message = message.content
-            elif pending_user_message is not None:
-                complete_turns.append(
-                    ("human", pending_user_message)
-                )
-                complete_turns.append(("ai", message.content))
-                pending_user_message = None
-        chat_history_formatted = complete_turns[-20:]
-
-        # Generar respuesta con IA Local / RAG
+        chat_history_formatted = _format_chat_history(request)
         result = agent.query(question=request.prompt, chat_history=chat_history_formatted)
         answer = result.get("answer", "Error al generar respuesta.")
 
@@ -561,3 +598,59 @@ def chat_endpoint(request: QueryRequest, db: Session = Depends(get_db)):
     except Exception as e:
         logger.error(f"Error en chat_endpoint: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/chat/stream", tags=["Agente"])
+def chat_stream_endpoint(request: QueryRequest, db: Session = Depends(get_db)):
+    """Entrega tokens al frontend progresivamente y guarda el turno al terminar."""
+    if not request.prompt.strip():
+        raise HTTPException(status_code=422, detail="La consulta no puede estar vacía.")
+    _ensure_main_agent()
+
+    user = None
+    if request.username:
+        user = db.query(User).filter(
+            User.username == request.username.strip().lower()
+        ).first()
+    if user:
+        db.add(Message(user_id=user.id, role="user", content=request.prompt))
+        db.commit()
+
+    selected_agent = agent
+    selected_history = _format_chat_history(request)
+    user_id = user.id if user else None
+
+    def generate():
+        answer_parts = []
+        completed = False
+        failed = False
+        for event in selected_agent.query_stream(request.prompt, selected_history):
+            if event.get("type") == "token":
+                answer_parts.append(event.get("text", ""))
+            elif event.get("type") == "error":
+                failed = True
+            elif event.get("type") == "done":
+                completed = not failed
+            yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+
+        if completed and user_id is not None and answer_parts:
+            session = SessionLocal()
+            try:
+                if session.get(User, user_id) is not None:
+                    session.add(Message(
+                        user_id=user_id,
+                        role="assistant",
+                        content="".join(answer_parts),
+                    ))
+                    session.commit()
+            except Exception:
+                session.rollback()
+                logger.exception("No se pudo guardar la respuesta transmitida.")
+            finally:
+                session.close()
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

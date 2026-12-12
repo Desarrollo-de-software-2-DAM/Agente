@@ -9,7 +9,7 @@ Estados:
 
 - [x] Código organizado, Dockerfiles, Compose, variables y manual técnico.
 - [x] Tienda demo con su agente y API multi-tienda.
-- [x] Persistencia PostgreSQL, Ollama, índices y documentos.
+- [x] Persistencia PostgreSQL, índice léxico local y documentos por tienda.
 - [ ] Capturar evidencia de la versión final ejecutándose con Compose en la VPS.
 - [ ] Actualizar el tablero del equipo con responsables y tareas.
 - [ ] Preparar la presentación de avance.
@@ -18,7 +18,7 @@ Estados:
 
 - [x] Definición reproducible del pipeline en `Jenkinsfile`.
 - [x] Etapas de checkout, build, pruebas, Docker build y delivery a `develop`.
-- [x] Suite existente de pytest conectada al pipeline; el Jenkinsfile ejecuta `pytest -q`.
+- [x] Suite de pytest conectada al pipeline y ejecutada dentro del target Docker `test`.
 - [x] Guía de Jenkins, webhook, credenciales y despliegue en [DEPLOY_VPS.md](DEPLOY_VPS.md).
 - [ ] Instalar/desbloquear Jenkins en una VPS e integrar el repositorio.
 - [ ] Guardar credenciales de despliegue y configurar el webhook de GitHub.
@@ -32,9 +32,9 @@ Estados:
 Guárdalas en `docs/evidencias/` sin incluir contraseñas, claves API ni pantallas con secretos:
 
 1. Jenkins con las etapas completadas.
-2. Resultado de `pytest -q` con el número de pruebas aprobadas.
+2. Resultado de pytest en el contenedor de pruebas, con el número de pruebas aprobadas.
 3. Historial de entrega del webhook en GitHub.
 4. `docker compose ps` en la VPS después del delivery.
 5. Landing pública y respuesta de Numa con una pregunta del catálogo.
 
-La carpeta de evidencias ya contiene capturas de la primera entrega. No se debe marcar el pipeline como aprobado hasta ejecutar Jenkins en la VPS y guardar sus resultados reales.
+Las capturas Compose y pytest que ya existen corresponden a una versión anterior del stack y no acreditan el flujo actual con Gemini. No se debe marcar el pipeline como aprobado hasta ejecutar Jenkins en la VPS y guardar resultados reales de esta versión.

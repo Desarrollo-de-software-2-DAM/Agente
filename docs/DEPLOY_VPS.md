@@ -1,6 +1,6 @@
 # Despliegue en VPS (Ubuntu 24.04)
 
-Guía para desplegar con Docker Compose, HTTPS y Jenkins, cubriendo la segunda entrega del PDF. Jenkins y Ollama pueden compartir una VPS para la demostración académica; revisa memoria y disco con `free -h` y `df -h`.
+Guía para desplegar con Docker Compose, HTTPS y Jenkins. La generación usa Gemini API; la VPS ejecuta PostgreSQL, FastAPI y Streamlit, sin descargar un modelo de lenguaje local.
 
 ## 1. Requisitos
 
@@ -61,7 +61,9 @@ openssl rand -hex 32
 nano .env
 ```
 
-Pega el secreto aleatorio en `PLATFORM_ADMIN_KEY` y reemplaza todos los valores `REEMPLAZAR`, incluida la contraseña PostgreSQL y las cuentas iniciales. Conserva `LLM_PROVIDER=ollama` y `OLLAMA_BASE_URL=http://ollama:11434`. Elige un modelo que tu VPS pueda ejecutar. Como Nginx expondrá la API bajo `/api`, define también `API_ROOT_PATH=/api` en `.env`.
+Pega el secreto aleatorio en `PLATFORM_ADMIN_KEY`, configura `GOOGLE_API_KEY` y reemplaza todos los valores `REEMPLAZAR`, incluida la contraseña PostgreSQL y las cuentas iniciales. El modelo predeterminado es `gemini-3.1-flash-lite`. Como Nginx expondrá la API bajo `/api`, define también `API_ROOT_PATH=/api` en `.env`.
+
+Si actualizas una instalación existente, edita su `.env`: establece `LLM_MODEL_AGENT=gemini-3.1-flash-lite` y `GEMINI_TIMEOUT_SECONDS=2.5`, añade la clave de Gemini y quita las variables antiguas de Ollama, FAISS y Hugging Face. Los valores previos de `.env` prevalecen sobre los predeterminados de Compose.
 
 ```bash
 chmod 600 .env
@@ -78,10 +80,10 @@ El backend y Streamlit quedan enlazados a `127.0.0.1`; PostgreSQL no publica pue
 cd /opt/amershop-agente
 docker compose up -d --build
 docker compose ps
-docker compose logs -f ollama-pull backend
+docker compose logs -f backend frontend
 ```
 
-La primera ejecución descarga imágenes, modelo y embeddings, e indexa documentos. Verifica:
+La primera ejecución descarga las imágenes y paquetes de la aplicación y construye el índice léxico desde los documentos; no descarga modelos de lenguaje ni embeddings. Verifica:
 
 ```bash
 curl http://127.0.0.1:8000/
@@ -92,7 +94,7 @@ Demo: `/v1/demo/store` y `/v1/demo/chat`. Swagger local: `http://127.0.0.1:8000/
 
 ## 6. Abrir firewall
 
-En el panel del proveedor permite SSH (22), HTTP (80) y HTTPS (443). Mantén cerrados 8000, 8501, 5432, 8080 y 11434.
+En el panel del proveedor permite SSH (22), HTTP (80) y HTTPS (443). Mantén cerrados 8000, 8501, 5432 y 8080.
 
 ```bash
 sudo ufw allow OpenSSH
@@ -261,7 +263,7 @@ La clave privada queda en Credentials de Jenkins, nunca en el repo.
 3. En GitHub crea un webhook `https://ci.tudominio.com/github-webhook/`, tipo `application/json`, evento **push**.
 4. Pulsa **Scan Multibranch Pipeline Now**. El flujo muestra Checkout, Build, Test, Docker Build y Delivery en `develop`.
 
-`Jenkinsfile` ejecuta `pytest -q`, construye backend/frontend y actualiza Compose por SSH. El `.env` productivo permanece en la VPS y no entra al checkout CI.
+`Jenkinsfile` compila backend y frontend, construye el target Docker `test`, monta ambas suites dentro del contenedor, ejecuta pytest y construye backend/frontend. El `.env` productivo permanece en la VPS y no entra al checkout CI.
 
 ## 10. Probar y conectar tiendas
 
@@ -282,14 +284,14 @@ Jenkins despliega automáticamente la rama integrada `develop`. Revisa **Console
 
 ## 12. Copias de seguridad
 
-PostgreSQL guarda usuarios e historial. `tenant_data` guarda documentos e índices por tienda; `faiss_data`, el índice heredado de Amershop.
+PostgreSQL guarda usuarios e historial. `tenant_data` guarda documentos e índices por tienda; `keyword_index` conserva el índice de la tienda principal.
 
 ```bash
 mkdir -p /opt/backups
 cd /opt/amershop-agente
 docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > /opt/backups/postgres_$(date +%Y%m%d).sql
 docker compose exec -T backend tar czf - -C /app tenant_data > /opt/backups/tenant_data_$(date +%Y%m%d).tar.gz
-docker compose exec -T backend tar czf - -C /app faiss_db > /opt/backups/faiss_$(date +%Y%m%d).tar.gz
+docker compose exec -T backend tar czf - -C /app keyword_index > /opt/backups/keyword_index_$(date +%Y%m%d).tar.gz
 ```
 
 Guarda las copias fuera de la VPS y verifica que puedas restaurarlas. `docker compose down` conserva volúmenes; `docker compose down -v` los elimina.

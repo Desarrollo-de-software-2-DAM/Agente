@@ -2,7 +2,7 @@
 """
 Módulo de configuración centralizada para el agente IA de Amershop.
 Todas las constantes y configuraciones del proyecto se manejan desde aquí.
-Soporta LLM Local (Ollama - 100% gratuito y sin tokens) y Gemini como opción secundaria.
+Usa Gemini Flash-Lite y recuperación léxica local, sin descargar un LLM al servidor.
 """
 
 import os
@@ -37,38 +37,19 @@ APP_DESCRIPTION = (
 )
 
 # --- Configuración del Proveedor LLM ---
-# "ollama" (Local, sin tokens, sin costo) o "gemini" (API externa)
-LLM_PROVIDER = os.getenv("LLM_PROVIDER", "ollama").lower().strip()
-
-# --- Configuración de Ollama (Agente Local) ---
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
-OLLAMA_TEMPERATURE = float(os.getenv("OLLAMA_TEMPERATURE", "0.1"))
-OLLAMA_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "-1m")
-OLLAMA_NUM_PREDICT = int(os.getenv("OLLAMA_NUM_PREDICT", "192"))
-
-# --- Configuración de Google Gemini (Opcional / Fallback) ---
+# --- Gemini API ---
+LLM_PROVIDER = "gemini"
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY", "")
-HF_TOKEN = os.getenv("HF_TOKEN", "")
-GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
-LLM_MODEL_AGENT = os.getenv("LLM_MODEL_AGENT", "gemini-1.5-flash")
-LLM_MODEL_GRADER = os.getenv("LLM_MODEL_GRADER", "gemini-1.5-flash")
+LLM_MODEL_AGENT = os.getenv("LLM_MODEL_AGENT", "gemini-3.1-flash-lite")
+GEMINI_TIMEOUT_SECONDS = float(os.getenv("GEMINI_TIMEOUT_SECONDS", "2.5"))
+GEMINI_MAX_OUTPUT_TOKENS = int(os.getenv("GEMINI_MAX_OUTPUT_TOKENS", "128"))
 
-# --- Configuración del Vector Store ---
-_DEFAULT_EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
-_configured_embedding_model = os.getenv("EMBEDDING_MODEL", _DEFAULT_EMBEDDING_MODEL).strip()
-EMBEDDING_MODEL = (
-    _DEFAULT_EMBEDDING_MODEL
-    if _configured_embedding_model.lower() == "fastembed"
-    else _configured_embedding_model
-)
-EMBEDDING_CACHE_DIR = os.getenv("EMBEDDING_CACHE_DIR", "").strip() or None
-FAISS_PERSIST_DIR = os.getenv("FAISS_PERSIST_DIR", "./faiss_db")
-COLLECTION_NAME = os.getenv("COLLECTION_NAME", "amershop_docs")
-CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "600"))
-CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "100"))
-SEARCH_K = int(os.getenv("SEARCH_K", "4"))
-MAX_CHAT_HISTORY_MESSAGES = int(os.getenv("MAX_CHAT_HISTORY_MESSAGES", "6"))
+# --- Recuperación local de documentos ---
+INDEX_PERSIST_DIR = os.getenv("INDEX_PERSIST_DIR", "./keyword_index")
+CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "500"))
+CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "80"))
+SEARCH_K = int(os.getenv("SEARCH_K", "3"))
+MAX_CHAT_HISTORY_MESSAGES = int(os.getenv("MAX_CHAT_HISTORY_MESSAGES", "4"))
 
 # --- Configuración de Documentos ---
 DOCUMENTS_DIR = os.getenv("DOCUMENTS_DIR", "./documents")
