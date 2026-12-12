@@ -10,8 +10,14 @@ from retrieval.keyword_store import KeywordIndexManager
 def test_keyword_index_search_and_sources(tmp_path):
     manager = KeywordIndexManager(str(tmp_path), "shop")
     docs = [
-        Document("La tienda atiende de lunes a viernes.", {"source": "horario.md"}),
-        Document("Laptop ligera con pantalla de 15 pulgadas.", {"source": "catalogo.md"}),
+        Document(
+            page_content="La tienda atiende de lunes a viernes.",
+            metadata={"source": "horario.md"},
+        ),
+        Document(
+            page_content="Laptop ligera con pantalla de 15 pulgadas.",
+            metadata={"source": "catalogo.md"},
+        ),
     ]
 
     assert manager.index_documents(docs) == 2
@@ -21,7 +27,11 @@ def test_keyword_index_search_and_sources(tmp_path):
 
 def test_keyword_index_persists_without_embedding_model(tmp_path):
     manager = KeywordIndexManager(str(tmp_path), "shop")
-    manager.index_documents([Document("El horario es hasta las seis.", {"source": "faq.md"})])
+    manager.index_documents([
+        Document(
+            page_content="El horario es hasta las seis.", metadata={"source": "faq.md"}
+        )
+    ])
 
     reloaded = KeywordIndexManager(str(tmp_path), "shop")
 
@@ -48,7 +58,11 @@ def test_reindex_replaces_previous_documents(tmp_path):
     root.mkdir()
     (root / "faq.md").write_text("El horario termina a las seis.", encoding="utf-8")
     manager = KeywordIndexManager(str(tmp_path / "index"), "shop")
-    manager.index_documents([Document("contenido anterior", {"source": "old.md"})])
+    manager.index_documents([
+        Document(
+            page_content="contenido anterior", metadata={"source": "old.md"}
+        )
+    ])
 
     assert manager.reindex_from_directory(str(root)) == 1
     assert manager.get_indexed_sources() == ["faq.md"]
