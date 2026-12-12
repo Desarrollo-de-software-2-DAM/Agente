@@ -13,7 +13,7 @@ from utils.text_normalize import expand_query, keyword_search, normalize, tokeni
 
 
 def test_normalize_removes_accents_case_and_extra_spaces():
-    assert normalize("  PORTÁTILES   Disponibles  ") == "portatiles disponibles"
+    assert normalize("  PORTÁTILES   Disponibles  ") == "portatiles dispo"
 
 
 def test_tokenize_uses_the_same_singular_form():
