@@ -65,6 +65,8 @@ Pega el secreto aleatorio en `PLATFORM_ADMIN_KEY`, configura `GOOGLE_API_KEY` y 
 
 Si actualizas una instalación existente, edita su `.env`: establece `LLM_MODEL_AGENT=gemini-3.1-flash-lite` y `GEMINI_TIMEOUT_SECONDS=2.5`, añade la clave de Gemini y quita las variables antiguas de Ollama, FAISS y Hugging Face. Los valores previos de `.env` prevalecen sobre los predeterminados de Compose.
 
+Al desplegar con Jenkins, `backend/scripts/migrate_vps_model.py` cambia automáticamente `gemini-1.5-flash` a `gemini-3.1-flash-lite` en la VPS. Conserva cualquier otro modelo que el `.env` ya tenga configurado y no modifica las claves.
+
 ```bash
 chmod 600 .env
 git check-ignore .env
