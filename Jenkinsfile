@@ -78,6 +78,7 @@ pipeline {
                                       "cd '$DEPLOY_PATH_SAFE' && \
                                        git fetch origin '$DEPLOY_BRANCH_SAFE' && \
                                        git checkout -B '$DEPLOY_BRANCH_SAFE' 'origin/$DEPLOY_BRANCH_SAFE' && \
+                                       python3 backend/scripts/migrate_vps_model.py && \
                                        docker compose up -d --build && \
                                        docker compose ps --status running"
                                 '''
